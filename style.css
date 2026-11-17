@@ -1613,12 +1613,33 @@ body {
 
 /* Print Styles */
 @media print {
-  .app-header, .app-nav, .btn, .modal-overlay, .toast-container, .filters-bar, .no-print {
+  .app-header, .app-nav, .btn, .modal-overlay, .toast-container, .filters-bar, .no-print,
+  #configDrawer, #modalBudgetInvoice, #modalProvider, #modalItem, #modalGuest, #modalTask {
     display: none !important;
   }
   body, .main-container {
     background: #FFFFFF !important;
     padding: 0 !important;
+    margin: 0 !important;
+  }
+  #printable-presupuesto {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  #printable-presupuesto table,
+  #printable-presupuesto tr,
+  #printable-presupuesto td,
+  #printable-presupuesto th {
+    overflow: visible !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
   }
   .card, .semaforo-container, .side-col-header, .side-col-kpis, .side-col-items {
     box-shadow: none !important;

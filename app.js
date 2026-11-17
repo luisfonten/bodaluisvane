@@ -142,6 +142,30 @@ function syncAppDataToLocalStorage() {
   }
 }
 
+// Restaurar y blindar el estado de los presupuestos desde localStorage en caso de mutación o fallo
+function restoreBudgetStateFromLocalStorage() {
+  try {
+    const cachedEsc = localStorage.getItem("cached_escenarios_rows");
+    if (cachedEsc) {
+      const parsed = JSON.parse(cachedEsc);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        parsed.forEach(r => {
+          const qty = parseFloat(r.Cantidad_Escenario !== undefined && r.Cantidad_Escenario !== "" ? r.Cantidad_Escenario : (r.Cantidad_Unidades !== undefined && r.Cantidad_Unidades !== "" ? r.Cantidad_Unidades : (r.Cantidad || r.unidad || 1))) || 1;
+          r.Cantidad_Escenario = qty;
+          r.Cantidad_Unidades = qty;
+          r.cantidad = qty;
+          r.unidad = qty;
+          r.Cantidad = qty;
+        });
+        appData.escenarios_rows = parsed;
+      }
+    }
+  } catch (e) {
+    console.warn("[restoreBudgetStateFromLocalStorage] Error restaurando presupuesto:", e);
+  }
+}
+window.restoreBudgetStateFromLocalStorage = restoreBudgetStateFromLocalStorage;
+
 // Normalizar y blindar cada objeto invitado para compatibilidad con las columnas exactas de Google Sheets
 function normalizeGuest(raw) {
   if (!raw || typeof raw !== "object") return null;
@@ -456,7 +480,33 @@ async function syncFromGASDirect() {
     appData.config = d.config || d.Configuracion || appData.config || {};
     appData.proveedores = Array.isArray(d.proveedores) ? d.proveedores : (Array.isArray(d.Proveedores) ? d.Proveedores : []);
     appData.catalogo = Array.isArray(d.catalogo) ? d.catalogo : (Array.isArray(d.Catalogo_Precios) ? d.Catalogo_Precios : []);
-    appData.escenarios_rows = Array.isArray(d.escenarios_rows) ? d.escenarios_rows : (Array.isArray(d.Escenarios_Presupuesto) ? d.Escenarios_Presupuesto : []);
+    
+    // Mapeo defensivo de multiplicadores locales de escenarios para no sobreescribir ediciones activas
+    const localQtyMap = new Map();
+    (appData.escenarios_rows || []).forEach(lr => {
+      const key = `${lr.ID_Escenario}_${lr.ID_Item}`;
+      const localQty = parseFloat(lr.Cantidad_Escenario !== undefined && lr.Cantidad_Escenario !== "" ? lr.Cantidad_Escenario : (lr.Cantidad_Unidades !== undefined && lr.Cantidad_Unidades !== "" ? lr.Cantidad_Unidades : (lr.Cantidad || lr.unidad || 1))) || 1;
+      if (localQty > 1) {
+        localQtyMap.set(key, localQty);
+      }
+    });
+
+    const incomingEscRows = Array.isArray(d.escenarios_rows) ? d.escenarios_rows : (Array.isArray(d.Escenarios_Presupuesto) ? d.Escenarios_Presupuesto : []);
+    if (incomingEscRows.length > 0) {
+      incomingEscRows.forEach(r => {
+        let qty = parseFloat(r.Cantidad_Escenario !== undefined && r.Cantidad_Escenario !== "" ? r.Cantidad_Escenario : (r.Cantidad_Unidades !== undefined && r.Cantidad_Unidades !== "" ? r.Cantidad_Unidades : (r.Cantidad || r.unidad || 1))) || 1;
+        const key = `${r.ID_Escenario}_${r.ID_Item}`;
+        if (qty === 1 && localQtyMap.has(key)) {
+          qty = localQtyMap.get(key);
+        }
+        r.Cantidad_Escenario = qty;
+        r.Cantidad_Unidades = qty;
+        r.cantidad = qty;
+        r.unidad = qty;
+        r.Cantidad = qty;
+      });
+      appData.escenarios_rows = incomingEscRows;
+    }
 
     const rawGuests = Array.isArray(d.invitados) ? d.invitados : (Array.isArray(d.Invitados) ? d.Invitados : (Array.isArray(json.invitados) ? json.invitados : []));
     appData.invitados = rawGuests.map(normalizeGuest).filter(Boolean);
@@ -2257,6 +2307,28 @@ function populateGuestTableFilterDropdown(list) {
   if (currentVal) sel.value = currentVal;
 }
 
+// Variables y lógica de ordenamiento de invitados
+let guestSortField = "nombre";
+let guestSortAsc = true;
+
+function toggleGuestSort(field) {
+  if (guestSortField === field) {
+    guestSortAsc = !guestSortAsc;
+  } else {
+    guestSortField = field;
+    guestSortAsc = true;
+  }
+  const sortSelect = document.getElementById("sortGuests");
+  if (sortSelect) {
+    if (field === "nombre") sortSelect.value = guestSortAsc ? "nombre_asc" : "nombre_desc";
+    else if (field === "acomp") sortSelect.value = guestSortAsc ? "acomp_asc" : "acomp_desc";
+    else if (field === "mesa") sortSelect.value = guestSortAsc ? "mesa_asc" : "mesa_desc";
+    else if (field === "estado") sortSelect.value = "estado_confirm";
+  }
+  renderGuestsTab();
+}
+window.toggleGuestSort = toggleGuestSort;
+
 function renderGuestsContent(list) {
   // Filter Table
   populateGuestTableFilterDropdown(list);
@@ -2291,6 +2363,40 @@ function renderGuestsContent(list) {
     const cleanInvTable = cleanMesaName(inv.Mesa_Asignada);
     const matchTable = !tableFilter || (tableFilter === "__none__" ? (!cleanInvTable) : cleanInvTable === cleanMesaName(tableFilter));
     return matchQuery && matchStatus && matchRole && matchTable;
+  });
+
+  // Ordenamiento interactivo de invitados
+  const sortMode = document.getElementById("sortGuests")?.value || "nombre_asc";
+  filtered.sort((a, b) => {
+    const nomA = String(a.Nombre_Comp || a.Nombre_Completo || "").toLowerCase();
+    const nomB = String(b.Nombre_Comp || b.Nombre_Completo || "").toLowerCase();
+    const acompA = parseInt(a.Acompanantes !== undefined ? a.Acompanantes : a.Acompanantes_Adicionales, 10) || 0;
+    const acompB = parseInt(b.Acompanantes !== undefined ? b.Acompanantes : b.Acompanantes_Adicionales, 10) || 0;
+    const stA = String(a.Estado_Confirm || a.Estado_Confirmacion || "Pendiente").trim();
+    const stB = String(b.Estado_Confirm || b.Estado_Confirmacion || "Pendiente").trim();
+    const mesaA = cleanMesaName(a.Mesa_Asignada) || "zzz";
+    const mesaB = cleanMesaName(b.Mesa_Asignada) || "zzz";
+
+    if (sortMode === "nombre_desc") return nomB.localeCompare(nomA);
+    if (sortMode === "acomp_desc") return acompB - acompA || nomA.localeCompare(nomB);
+    if (sortMode === "acomp_asc") return acompA - acompB || nomA.localeCompare(nomB);
+    if (sortMode === "mesa_asc") {
+      if (mesaA === "Principal") return -1;
+      if (mesaB === "Principal") return 1;
+      return mesaA.localeCompare(mesaB, undefined, { numeric: true }) || nomA.localeCompare(nomB);
+    }
+    if (sortMode === "mesa_desc") {
+      if (mesaA === "Principal") return 1;
+      if (mesaB === "Principal") return -1;
+      return mesaB.localeCompare(mesaA, undefined, { numeric: true }) || nomA.localeCompare(nomB);
+    }
+    if (sortMode === "estado_confirm") {
+      const priority = { "Confirmado": 1, "Pendiente": 2, "Declinado": 3 };
+      const pA = priority[stA] || 4;
+      const pB = priority[stB] || 4;
+      return pA - pB || nomA.localeCompare(nomB);
+    }
+    return nomA.localeCompare(nomB);
   });
 
   // Si la vista agrupada por mesas está activa
@@ -3042,6 +3148,17 @@ function renderProviders() {
     return matchQuery && matchRubro;
   });
 
+  const sortProv = document.getElementById("sortProviders")?.value || "nombre_asc";
+  filtered.sort((a, b) => {
+    const nomA = String(a.Nombre_Proveedor || "").toLowerCase();
+    const nomB = String(b.Nombre_Proveedor || "").toLowerCase();
+    const rubroA = String(a.Rubro_General || a.Rubro || "").toLowerCase();
+    const rubroB = String(b.Rubro_General || b.Rubro || "").toLowerCase();
+    if (sortProv === "nombre_desc") return nomB.localeCompare(nomA);
+    if (sortProv === "rubro") return rubroA.localeCompare(rubroB) || nomA.localeCompare(nomB);
+    return nomA.localeCompare(nomB);
+  });
+
   if (filtered.length === 0) {
     grid.innerHTML = `<div style="grid-column: 1/-1; text-align:center; padding:40px; color:var(--text-secondary);">
       No se encontraron proveedores con ese criterio de búsqueda.
@@ -3271,12 +3388,57 @@ function renderProductThumbnail(photoSrc, altText = "Producto", size = "table", 
   `;
 }
 
+// Variables y lógica de ordenamiento de productos de catálogo
+let productSortField = "precio";
+let productSortAsc = false;
+
+function toggleProductSort(field) {
+  if (productSortField === field) {
+    productSortAsc = !productSortAsc;
+  } else {
+    productSortField = field;
+    productSortAsc = field === "nombre";
+  }
+  const sortSelect = document.getElementById("sortProviderProducts");
+  if (sortSelect) {
+    if (field === "precio") sortSelect.value = productSortAsc ? "precio_asc" : "precio_desc";
+    else if (field === "unidades") sortSelect.value = productSortAsc ? "unidades_asc" : "unidades_desc";
+    else if (field === "nombre") sortSelect.value = productSortAsc ? "nombre_asc" : "nombre_desc";
+    else if (field === "categoria") sortSelect.value = "categoria";
+  }
+  if (currentViewingProviderId) {
+    renderProviderProductsTable(currentViewingProviderId);
+  }
+}
+window.toggleProductSort = toggleProductSort;
+
 function renderProviderProductsTable(provId) {
   const tbody = document.getElementById("tbodyProviderProducts");
   if (!tbody) return;
   tbody.innerHTML = "";
 
   const products = (appData?.catalogo || []).filter(c => c && c.ID_Proveedor === provId);
+
+  const sortMode = document.getElementById("sortProviderProducts")?.value || "precio_desc";
+  products.sort((a, b) => {
+    const nomA = String(a.Producto_Comparable || "").toLowerCase();
+    const nomB = String(b.Producto_Comparable || "").toLowerCase();
+    const catA = String(a.Categoria || "").toLowerCase();
+    const catB = String(b.Categoria || "").toLowerCase();
+    const qtyA = parseFloat(a.Cantidad_Unidades) || 1;
+    const qtyB = parseFloat(b.Cantidad_Unidades) || 1;
+    const costA = calcItemCosts(a.Tipo_Cobro, qtyA, a.Precio_Unitario_Cotizado, a.Moneda_Cotizada, a.Forma_Pago_Exigida).cReal;
+    const costB = calcItemCosts(b.Tipo_Cobro, qtyB, b.Precio_Unitario_Cotizado, b.Moneda_Cotizada, b.Forma_Pago_Exigida).cReal;
+
+    if (sortMode === "precio_asc") return costA - costB || nomA.localeCompare(nomB);
+    if (sortMode === "precio_desc") return costB - costA || nomA.localeCompare(nomB);
+    if (sortMode === "unidades_asc") return qtyA - qtyB || nomA.localeCompare(nomB);
+    if (sortMode === "unidades_desc") return qtyB - qtyA || nomA.localeCompare(nomB);
+    if (sortMode === "nombre_asc") return nomA.localeCompare(nomB);
+    if (sortMode === "nombre_desc") return nomB.localeCompare(nomA);
+    if (sortMode === "categoria") return catA.localeCompare(catB) || nomA.localeCompare(nomB);
+    return costB - costA;
+  });
 
   if (products.length === 0) {
     tbody.innerHTML = `
@@ -4373,9 +4535,15 @@ async function deleteScenarioById(scId) {
 
 async function exportScenarioPdfById(scId) {
   const origActive = activeScenarioId;
-  activeScenarioId = scId;
-  await exportActiveScenarioPdf();
-  activeScenarioId = origActive;
+  try {
+    activeScenarioId = scId;
+    await exportActiveScenarioPdf();
+  } catch (err) {
+    console.error("[exportScenarioPdfById] Error exportando PDF:", err);
+  } finally {
+    activeScenarioId = origActive;
+    restoreBudgetStateFromLocalStorage();
+  }
 }
 
 // ==========================================================================
@@ -4853,9 +5021,17 @@ function renderSideBySideComparison() {
   if (container) container.innerHTML = html;
 }
 
-// PDF EXPORT FUNCTIONS
+// PDF EXPORT FUNCTIONS (ESTABILIZADAS, AISLADAS Y CON CLONACIÓN PROFUNDA)
 async function exportActiveScenarioPdf() {
-  const allRows = appData.escenarios_rows.filter(r => r.ID_Escenario === activeScenarioId);
+  const printableEl = document.getElementById("printable-presupuesto");
+  if (!printableEl) {
+    showToast("⚠️ No se encontró el contenedor de impresión.", "error");
+    return;
+  }
+
+  // 1. Clonación Profunda (Deep Cloning) inmutable para evitar mutación de datos en memoria o DOM
+  const clonedRows = JSON.parse(JSON.stringify(appData.escenarios_rows || []));
+  const allRows = clonedRows.filter(r => r.ID_Escenario === activeScenarioId);
   const rows = allRows.filter(r => r.ID_Item && String(r.ID_Item).trim() !== "");
   const name = (allRows[0] && allRows[0].Nombre_Escenario) || activeScenarioId;
   const guests = parseFloat(allRows[0]?.Invitados_Escenario) || (parseFloat(appData.config.Invitados_Base) || 100);
@@ -4864,8 +5040,8 @@ async function exportActiveScenarioPdf() {
   let itemsHtml = "";
 
   rows.forEach(r => {
-    const item = appData.catalogo.find(c => c.ID_Item === r.ID_Item) || r;
-    const qty = parseFloat(r.Cantidad_Escenario !== undefined && r.Cantidad_Escenario !== "" ? r.Cantidad_Escenario : r.Cantidad_Unidades) || 1;
+    const item = (appData.catalogo || []).find(c => c && c.ID_Item === r.ID_Item) || r;
+    const qty = parseFloat(r.Cantidad_Escenario !== undefined && r.Cantidad_Escenario !== "" ? r.Cantidad_Escenario : (r.Cantidad_Unidades || 1)) || 1;
     const c = calcItemCosts(item.Tipo_Cobro, qty, item.Precio_Unitario_Cotizado, item.Moneda_Cotizada, item.Forma_Pago_Exigida, guests);
     totReal += c.cReal;
     totNom += c.cNom;
@@ -4882,58 +5058,43 @@ async function exportActiveScenarioPdf() {
     `;
   });
 
-  const html = `
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <meta charset="UTF-8">
-      <title>Presupuesto - La Boda de Luis y Vane</title>
-      <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; padding: 40px; color: #1D1D1F; }
-        .header { border-bottom: 2px solid #F8BBD0; padding-bottom: 20px; margin-bottom: 24px; display: flex; justify-content: space-between; align-items: flex-end; }
-        .title { font-size: 26px; font-weight: 800; color: #D81B60; }
-        .kpis { display: flex; gap: 16px; margin-bottom: 24px; }
-        .kpi-box { flex: 1; background: #F9F9FB; border-radius: 12px; padding: 16px; border: 1px solid #E5E5EA; }
-        .table { width: 100%; border-collapse: collapse; margin-top: 16px; }
-        th { background: #F5F5F7; text-align: left; padding: 10px 12px; font-size: 11px; text-transform: uppercase; border-bottom: 1px solid #CCC; }
-      </style>
-    </head>
-    <body>
-      <div class="header">
+  const reportInnerHtml = `
+    <div style="font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color:#1D1D1F; padding:20px; background:#FFFFFF;">
+      <div style="border-bottom:2px solid #F8BBD0; padding-bottom:16px; margin-bottom:20px; display:flex; justify-content:space-between; align-items:flex-end;">
         <div>
-          <div class="title">La Boda de Luis y Vane 💍</div>
-          <div style="font-size:14px; color:#666; margin-top:4px;">Reporte Oficial de Presupuesto: <strong>${escapeHtml(name)}</strong></div>
+          <div style="font-size:24px; font-weight:800; color:#D81B60;">La Boda de Luis y Vane 💍</div>
+          <div style="font-size:13px; color:#666; margin-top:4px;">Reporte Oficial de Presupuesto: <strong>${escapeHtml(name)}</strong></div>
         </div>
-        <div style="text-align:right; font-size:12px; color:#777;">
-          <div>Fecha de Boda: <strong>${appData.config.Fecha_Boda || "2027-06-15"}</strong></div>
+        <div style="text-align:right; font-size:11px; color:#777; line-height:1.4;">
+          <div>Fecha de Boda: <strong>${escapeHtml(appData.config.Fecha_Boda || "2027-06-15")}</strong></div>
           <div>Invitados Estimados: <strong>${guests}</strong></div>
           <div>Tasa USD BCV: <strong>${appData.config.Tasa_USD_BCV} Bs/$</strong> | Tasa Binance: <strong>${appData.config.Tasa_Binance || appData.config.Tasa_Efectivo_USDT} Bs/$</strong></div>
         </div>
       </div>
 
-      <div class="kpis">
-        <div class="kpi-box">
-          <div style="font-size:11px; text-transform:uppercase; color:#777; font-weight:bold;">Total Costo Binance (USDT)</div>
-          <div style="font-size:26px; font-weight:800; color:#1D1D1F;">${formatUSD(totReal)}</div>
+      <div style="display:flex; gap:12px; margin-bottom:20px;">
+        <div style="flex:1; background:#F9F9FB; border-radius:10px; padding:12px 14px; border:1px solid #E5E5EA;">
+          <div style="font-size:10px; text-transform:uppercase; color:#777; font-weight:700;">Total Costo Binance (USDT)</div>
+          <div style="font-size:22px; font-weight:800; color:#1D1D1F; margin-top:2px;">${formatUSD(totReal)}</div>
         </div>
-        <div class="kpi-box">
-          <div style="font-size:11px; text-transform:uppercase; color:#777; font-weight:bold;">Total Bolívares (VES)</div>
-          <div style="font-size:22px; font-weight:700; color:#333;">${formatVES(totVes)}</div>
+        <div style="flex:1; background:#F9F9FB; border-radius:10px; padding:12px 14px; border:1px solid #E5E5EA;">
+          <div style="font-size:10px; text-transform:uppercase; color:#777; font-weight:700;">Total Bolívares (VES)</div>
+          <div style="font-size:20px; font-weight:700; color:#333; margin-top:2px;">${formatVES(totVes)}</div>
         </div>
-        <div class="kpi-box">
-          <div style="font-size:11px; text-transform:uppercase; color:#777; font-weight:bold;">Costo por Invitado</div>
-          <div style="font-size:22px; font-weight:700; color:#333;">${formatUSD(guests > 0 ? totReal / guests : 0)}</div>
+        <div style="flex:1; background:#F9F9FB; border-radius:10px; padding:12px 14px; border:1px solid #E5E5EA;">
+          <div style="font-size:10px; text-transform:uppercase; color:#777; font-weight:700;">Costo por Invitado</div>
+          <div style="font-size:20px; font-weight:700; color:#333; margin-top:2px;">${formatUSD(guests > 0 ? totReal / guests : 0)}</div>
         </div>
       </div>
 
-      <table class="table">
+      <table style="width:100%; border-collapse:collapse; margin-top:12px; font-size:12px;">
         <thead>
-          <tr>
-            <th>Producto / Ítem</th>
-            <th>Proveedor</th>
-            <th>Forma de Pago</th>
-            <th style="text-align:right;">Subtotal Binance ($)</th>
-            <th style="text-align:right;">Subtotal (Bs)</th>
+          <tr style="background:#F5F5F7; border-bottom:1px solid #CCC; text-align:left;">
+            <th style="padding:8px 10px; font-size:11px; text-transform:uppercase;">Producto / Ítem</th>
+            <th style="padding:8px 10px; font-size:11px; text-transform:uppercase;">Proveedor</th>
+            <th style="padding:8px 10px; font-size:11px; text-transform:uppercase;">Forma de Pago</th>
+            <th style="padding:8px 10px; font-size:11px; text-transform:uppercase; text-align:right;">Subtotal Binance ($)</th>
+            <th style="padding:8px 10px; font-size:11px; text-transform:uppercase; text-align:right;">Subtotal (Bs)</th>
           </tr>
         </thead>
         <tbody>
@@ -4941,91 +5102,83 @@ async function exportActiveScenarioPdf() {
         </tbody>
       </table>
 
-      <div style="margin-top:30px; font-size:11px; color:#888; text-align:center;">
+      <div style="margin-top:24px; font-size:10.5px; color:#888; text-align:center;">
         Generado automáticamente por el Sistema de Planificación "La Boda de Luis y Vane" • 100% Local & Privado
       </div>
-    </body>
-    </html>
+    </div>
   `;
 
-  await triggerPdfDownload(html, `Presupuesto_${name.replace(/\s+/g, '_')}.pdf`);
+  await executePdfRender(printableEl, reportInnerHtml, `Presupuesto_${name.replace(/\s+/g, '_')}.pdf`);
 }
 
 async function exportSideBySidePdf() {
   const container = document.getElementById("sideBySideContainer");
-  const html = `
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <meta charset="UTF-8">
-      <title>Comparativa de Presupuestos - La Boda de Luis y Vane</title>
-      <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 30px; color: #1D1D1F; }
-        .header { border-bottom: 2px solid #F8BBD0; padding-bottom: 16px; margin-bottom: 20px; }
-        .side-by-side-table { width: 100%; border-collapse: separate; border-spacing: 12px 0; }
-        .side-col-header { background: #F9F9FB; border: 1px solid #CCC; padding: 16px; border-radius: 12px 12px 0 0; text-align: left; }
-        .side-col-kpis { background: #FFFFFF; border: 1px solid #CCC; border-top: none; border-bottom: none; padding: 14px; }
-        .side-col-items { background: #F9F9FB; border: 1px solid #CCC; border-top: none; border-radius: 0 0 12px 12px; padding: 14px; }
-      </style>
-    </head>
-    <body>
-      <div class="header">
-        <h1 style="color:#D81B60; margin:0 0 6px;">La Boda de Luis y Vane 💍</h1>
-        <div style="font-size:14px; color:#666;">Comparativa Cara a Cara de Presupuestos (Tasas: BCV ${appData.config.Tasa_USD_BCV} Bs/$ | USDT ${appData.config.Tasa_Efectivo_USDT} Bs/$)</div>
+  const printableEl = document.getElementById("printable-presupuesto");
+  if (!container || !printableEl) return;
+
+  const contentHtml = `
+    <div style="font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color:#1D1D1F; padding:20px; background:#FFFFFF;">
+      <div style="border-bottom:2px solid #F8BBD0; padding-bottom:14px; margin-bottom:18px;">
+        <h1 style="color:#D81B60; margin:0 0 4px; font-size:22px;">La Boda de Luis y Vane 💍</h1>
+        <div style="font-size:12px; color:#666;">Comparativa Cara a Cara de Presupuestos (Tasas: BCV ${appData.config.Tasa_USD_BCV} Bs/$ | USDT ${appData.config.Tasa_Efectivo_USDT || appData.config.Tasa_Binance} Bs/$)</div>
       </div>
       ${container.innerHTML}
-    </body>
-    </html>
+    </div>
   `;
 
-  await triggerPdfDownload(html, "Comparativa_Presupuestos_Boda.pdf");
+  await executePdfRender(printableEl, contentHtml, "Comparativa_Presupuestos_Boda.pdf");
 }
 
-async function triggerPdfDownload(html, filename) {
+async function executePdfRender(printableEl, contentHtml, filename) {
   showToast("Generando documento PDF en tu dispositivo...", "info");
+  
+  // 1. Preparar el contenedor dedicado
+  printableEl.innerHTML = contentHtml;
+  printableEl.style.display = "block";
+  printableEl.style.overflow = "visible";
+  printableEl.style.position = "static";
+  printableEl.style.width = "794px";
+  printableEl.style.maxWidth = "100%";
+  printableEl.style.margin = "0 auto";
+  
   try {
     if (typeof html2pdf !== "undefined") {
-      const container = document.createElement("div");
-      container.style.position = "fixed";
-      container.style.left = "-9999px";
-      container.style.top = "0";
-      container.style.width = "794px";
-      container.style.backgroundColor = "#ffffff";
-      container.innerHTML = html;
-      document.body.appendChild(container);
-
       const opt = {
-        margin: [10, 10, 10, 10],
-        filename: filename || "Comparativa_Presupuestos_Boda.pdf",
+        margin: [8, 8, 8, 8],
+        filename: filename || "Presupuesto_Boda.pdf",
         image: { type: "jpeg", quality: 0.98 },
-        html2canvas: { scale: 2, useCORS: true },
+        html2canvas: { scale: 2, useCORS: true, logging: false, scrollY: 0 },
         jsPDF: { unit: "mm", format: "a4", orientation: "portrait" }
       };
 
-      await html2pdf().set(opt).from(container).save();
-      document.body.removeChild(container);
-      showToast("¡PDF generado y descargado con éxito!", "success");
+      await html2pdf().set(opt).from(printableEl).save();
+      showToast("¡PDF generado y descargado con éxito! 📄", "success");
     } else {
-      // Fallback: window.print()
-      const win = window.open("", "_blank");
-      win.document.write(html);
-      win.document.close();
-      win.focus();
-      win.print();
+      // Fallback nativo limpio usando window.print()
+      window.print();
+      showToast("Se abrió la vista de impresión del sistema.", "info");
     }
   } catch (err) {
-    console.warn("Fallo html2pdf directo, activando respaldo de impresión:", err);
+    console.warn("[PDF Render Warning]: Falló exportación html2pdf, activando window.print():", err);
     try {
-      const win = window.open("", "_blank");
-      win.document.write(html);
-      win.document.close();
-      win.focus();
-      win.print();
-      showToast("Se abrió la vista para guardar como PDF.", "info");
-    } catch (e2) {
-      showToast("Error generando PDF: " + err.message, "error");
+      window.print();
+      showToast("Se abrió la ventana para imprimir o guardar en PDF.", "info");
+    } catch (printErr) {
+      console.error("[Print Fallback Error]:", printErr);
+      showToast("⚠️ No se pudo generar el PDF automáticamente.", "error");
     }
+  } finally {
+    // Restauración limpia del DOM y del estado de presupuesto
+    printableEl.style.display = "none";
+    printableEl.innerHTML = "";
+    restoreBudgetStateFromLocalStorage();
   }
+}
+
+// Mantener alias compatible
+async function triggerPdfDownload(html, filename) {
+  const printableEl = document.getElementById("printable-presupuesto") || document.body;
+  await executePdfRender(printableEl, html, filename);
 }
 
 // MODALS & CRUD
@@ -5613,3 +5766,9 @@ window.closeTooltipModal = closeTooltipModal;
 window.openManual = openManual;
 window.openEditBudgetModal = openEditBudgetModal;
 window.deleteScenarioById = deleteScenarioById;
+window.exportScenarioPdfById = exportScenarioPdfById;
+window.exportActiveScenarioPdf = exportActiveScenarioPdf;
+window.executePdfRender = executePdfRender;
+window.restoreBudgetStateFromLocalStorage = restoreBudgetStateFromLocalStorage;
+window.toggleGuestSort = toggleGuestSort;
+window.toggleProductSort = toggleProductSort;

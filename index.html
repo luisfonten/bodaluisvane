@@ -481,6 +481,19 @@
             <option value="Mesa Principal / Novios">👑 Mesa Principal / Novios</option>
           </select>
 
+          <!-- Selector de Ordenamiento de Invitados -->
+          <select id="sortGuests" class="filter-select" onchange="renderGuestsTab()" style="font-weight:600; min-width:180px;">
+            <option value="nombre_asc">🔤 Nombre: A ➔ Z</option>
+            <option value="nombre_desc">🔤 Nombre: Z ➔ A</option>
+            <option value="estado_asc">📋 Estado: Confirmados primero</option>
+            <option value="estado_desc">📋 Estado: Pendientes / Declinados</option>
+            <option value="acomp_desc">👥 Acompañantes (+1): Mayor a Menor</option>
+            <option value="acomp_asc">👥 Acompañantes (+1): Menor a Mayor</option>
+            <option value="mesa_asc">🪑 Mesa: 1 ➔ 25</option>
+            <option value="mesa_desc">🪑 Mesa: 25 ➔ 1</option>
+            <option value="rol_asc">🏷️ Rol / Grupo: A ➔ Z</option>
+          </select>
+
           <button class="btn btn-secondary" id="btnToggleGroupTables" onclick="toggleGuestGroupTables()" title="Alternar entre lista regular y agrupación visual por mesas">
             <span>🪑</span> Agrupar por Mesas
           </button>
@@ -504,15 +517,15 @@
         <div style="overflow-x:auto;">
           <table class="table" id="tableGuests" style="width:100%; border-collapse:collapse;">
             <thead>
-              <tr style="background:#F9F9FB; border-bottom:1px solid rgba(0,0,0,0.08);">
+              <tr style="background:#F9F9FB; border-bottom:1px solid rgba(0,0,0,0.08); user-select:none;">
                 <th style="padding:10px 12px; text-align:center; width:50px;">Foto</th>
-                <th style="padding:10px 12px; text-align:left; min-width:160px;">Nombre Completo</th>
+                <th style="padding:10px 12px; text-align:left; min-width:160px; cursor:pointer;" onclick="toggleGuestSort('nombre')" title="Clic para ordenar por Nombre">Nombre Completo ⇅</th>
                 <th style="padding:10px 12px; text-align:left; min-width:140px;">Contacto / WhatsApp</th>
-                <th style="padding:10px 12px; text-align:left; min-width:130px;">Rol / Cortejo</th>
-                <th style="padding:10px 12px; text-align:center; min-width:120px;">Estado</th>
-                <th style="padding:10px 12px; text-align:center; width:75px;">Acomp.</th>
+                <th style="padding:10px 12px; text-align:left; min-width:130px; cursor:pointer;" onclick="toggleGuestSort('rol')" title="Clic para ordenar por Rol">Rol / Cortejo ⇅</th>
+                <th style="padding:10px 12px; text-align:center; min-width:120px; cursor:pointer;" onclick="toggleGuestSort('estado')" title="Clic para ordenar por Estado">Estado ⇅</th>
+                <th style="padding:10px 12px; text-align:center; width:75px; cursor:pointer;" onclick="toggleGuestSort('acomp')" title="Clic para ordenar por Acompañantes">Acomp. ⇅</th>
                 <th style="padding:10px 12px; text-align:left; min-width:130px;">Restricciones</th>
-                <th style="padding:10px 12px; text-align:center; min-width:110px;">Mesa</th>
+                <th style="padding:10px 12px; text-align:center; min-width:110px; cursor:pointer;" onclick="toggleGuestSort('mesa')" title="Clic para ordenar por Mesa">Mesa ⇅</th>
                 <th style="padding:10px 12px; text-align:left; min-width:130px;">Notas</th>
                 <th style="padding:10px 12px; text-align:right; min-width:120px;">Acciones</th>
               </tr>
@@ -644,6 +657,15 @@
             <option value="">Todos los Rubros / Categorías</option>
           </select>
 
+          <!-- Selector de Ordenamiento de Proveedores -->
+          <select id="sortProviders" class="filter-select" onchange="renderProviders()" style="font-weight:600; min-width:170px;">
+            <option value="nombre_asc">🏢 Proveedor: A ➔ Z</option>
+            <option value="nombre_desc">🏢 Proveedor: Z ➔ A</option>
+            <option value="prods_desc">📦 Más Productos Primero</option>
+            <option value="prods_asc">📦 Menos Productos Primero</option>
+            <option value="rubro_asc">🏷️ Rubro / Categoría: A ➔ Z</option>
+          </select>
+
           <button class="btn btn-secondary" onclick="openCategoriesManagerModal()" title="Gestionar y normalizar categorías maestras">
             <span>🏷️</span> Gestionar Categorías
           </button>
@@ -681,20 +703,34 @@
               <span>➕</span> Agregar Producto a este Proveedor
             </button>
           </div>
-          <p style="font-size:13px; color:var(--text-secondary); margin-bottom:16px;">
-            Todos los productos registrados para este proveedor. Puedes crear nuevos productos, editarlos o eliminarlos directamente aquí.
-          </p>
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+            <p style="font-size:13px; color:var(--text-secondary); margin:0;">
+              Todos los productos registrados para este proveedor. Puedes crear nuevos productos, editarlos o eliminarlos directamente aquí.
+            </p>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span style="font-size:12px; font-weight:700; color:#1D1D1F; white-space:nowrap;">Ordenar:</span>
+              <select id="sortProviderProducts" class="filter-select" onchange="renderProviderProductsTable(currentViewingProviderId)" style="font-size:12px; font-weight:600; padding:5px 10px; min-width:210px;">
+                <option value="precio_desc">💰 Costo Binance ($): Mayor a Menor</option>
+                <option value="precio_asc">💰 Costo Binance ($): Menor a Mayor</option>
+                <option value="unidades_desc">📦 Unidades / Cant: Mayor a Menor</option>
+                <option value="unidades_asc">📦 Unidades / Cant: Menor a Mayor</option>
+                <option value="nombre_asc">🔤 Producto: A ➔ Z</option>
+                <option value="nombre_desc">🔤 Producto: Z ➔ A</option>
+                <option value="cat_asc">🏷️ Categoría: A ➔ Z</option>
+              </select>
+            </div>
+          </div>
 
           <div style="overflow-x:auto; border:1px solid rgba(0,0,0,0.08); border-radius:14px;">
             <table class="provider-detail-table" style="width:100%; border-collapse:collapse; font-size:13px;">
-              <thead style="background:#FAFAFC; border-bottom:1px solid rgba(0,0,0,0.08);">
+              <thead style="background:#FAFAFC; border-bottom:1px solid rgba(0,0,0,0.08); user-select:none;">
                 <tr>
                   <th style="padding:12px 14px; text-align:center; width:70px;">Foto / Link</th>
-                  <th style="padding:12px 14px; text-align:left;">Producto Comparable</th>
+                  <th style="padding:12px 14px; text-align:left; cursor:pointer;" onclick="toggleProductSort('nombre')" title="Clic para ordenar por Nombre">Producto Comparable ⇅</th>
                   <th style="padding:12px 14px; text-align:left;">Especificación / Detalle</th>
-                  <th style="padding:12px 14px; text-align:left;">Tipo de Cobro</th>
+                  <th style="padding:12px 14px; text-align:left; cursor:pointer;" onclick="toggleProductSort('unidades')" title="Clic para ordenar por Unidades">Tipo de Cobro & Cant. ⇅</th>
                   <th style="padding:12px 14px; text-align:left;">Precio & Forma de Pago</th>
-                  <th style="padding:12px 14px; text-align:right;">Costo Binance ($ / Bs)</th>
+                  <th style="padding:12px 14px; text-align:right; cursor:pointer;" onclick="toggleProductSort('precio')" title="Clic para ordenar por Precio">Costo Binance ($ / Bs) ⇅</th>
                   <th style="padding:12px 14px; text-align:center; width:130px;">Acciones</th>
                 </tr>
               </thead>
@@ -1586,6 +1622,9 @@
       </div>
     </div>
   </div>
+
+  <!-- Contenedor dedicado y aislado para renderizado e impresión de PDF del Presupuesto -->
+  <div id="printable-presupuesto" style="display:none; width:794px; background:#FFFFFF; padding:24px; box-sizing:border-box; color:#1D1D1F; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; overflow:visible;"></div>
 
   <script src="app.js"></script>
   <script>
