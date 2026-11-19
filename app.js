@@ -233,9 +233,13 @@ async function fetchGuestsFromGAS(gasUrl) {
     if (raw && raw.length > 0) {
       appData.invitados = raw.map(normalizeGuest).filter(Boolean);
       syncAppDataToLocalStorage();
-      renderGuestsTab();
-      updateSummaryPills();
-      renderDashboard();
+      try {
+        renderGuestsTab();
+        updateSummaryPills();
+        renderDashboard();
+      } catch (renderErr) {
+        console.error("[fetchGuestsFromGAS Render Error]:", renderErr);
+      }
       showToast(`¡Lista de invitados actualizada (${appData.invitados.length} invitados)!`, "success");
       console.log(`[GAS Direct] ${appData.invitados.length} invitados sincronizados vía action=getInvitados`);
     } else {
@@ -2696,6 +2700,10 @@ function resetCurrentColumnFilter() {
 window.resetCurrentColumnFilter = resetCurrentColumnFilter;
 
 function renderGuestsContent(list) {
+  const tbody = document.getElementById("tbodyGuests");
+  const groupCont = document.getElementById("guestsTableGroupsContainer");
+  const tableCont = document.getElementById("guestsTableContainer");
+
   // Poblar dropdown de mesas con la lista maestra completa
   populateGuestTableFilterDropdown(list);
 
