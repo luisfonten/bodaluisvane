@@ -2323,47 +2323,384 @@ function toggleGuestSort(field) {
     if (field === "nombre") sortSelect.value = guestSortAsc ? "nombre_asc" : "nombre_desc";
     else if (field === "acomp") sortSelect.value = guestSortAsc ? "acomp_asc" : "acomp_desc";
     else if (field === "mesa") sortSelect.value = guestSortAsc ? "mesa_asc" : "mesa_desc";
-    else if (field === "estado") sortSelect.value = "estado_confirm";
+    else if (field === "estado") sortSelect.value = guestSortAsc ? "estado_asc" : "estado_desc";
+    else if (field === "rol") sortSelect.value = "rol_asc";
   }
   renderGuestsTab();
 }
 window.toggleGuestSort = toggleGuestSort;
 
-function renderGuestsContent(list) {
-  // Filter Table
-  populateGuestTableFilterDropdown(list);
+// ==========================================================================
+// FILTROS AVANZADOS DE INVITADOS (GLOBAL DECLINADOS + MULTI-FILTROS POR COLUMNA)
+// ==========================================================================
+window.ocultarDeclinados = false;
+window.activeGuestColumnFilters = {}; // { colKey: ["val1", "val2"] }
+let currentFilteringColKey = null;
+let currentFilterSearchTerm = "";
+
+const GUEST_COLUMN_METADATA = {
+  nombre: { title: "Nombre Completo", getVal: inv => String(inv.Nombre_Comp || inv.Nombre_Completo || "").trim() },
+  contacto: { title: "Contacto / WhatsApp", getVal: inv => String(inv.Telefono !== undefined && inv.Telefono !== null ? inv.Telefono : "").trim() },
+  rol: { title: "Rol / Cortejo", getVal: inv => String(inv.Rol_Cortejo || "Familia Novio").trim() },
+  estado: { title: "Estado de Confirmación", getVal: inv => String(inv.Estado_Confirm || inv.Estado_Confirmacion || "Pendiente").trim() },
+  acomp: { title: "Acompañantes (+1)", getVal: inv => String(parseInt(inv.Acompanantes !== undefined ? inv.Acompanantes : inv.Acompanantes_Adicionales, 10) || 0) },
+  restricciones: { title: "Restricciones Alimentarias", getVal: inv => String(inv.Restricciones_ || inv.Restricciones_Alimentarias || "").trim() },
+  mesa: { title: "Mesa Asignada", getVal: inv => cleanMesaName(inv.Mesa_Asignada) },
+  notas: { title: "Notas", getVal: inv => String(inv.Notas || "").trim() }
+};
+
+// Función Pura: Obtener el subconjunto de invitados filtrados a partir del arreglo maestro intacto
+function obtenerInvitadosFiltrados() {
+  const masterList = (appData && Array.isArray(appData.invitados)) ? appData.invitados : [];
+
   const query = (document.getElementById("searchGuests")?.value || "").toLowerCase().trim();
   const stFilter = (document.getElementById("filterGuestStatus")?.value || "").trim();
   const roleFilter = (document.getElementById("filterGuestRole")?.value || "").trim();
   const tableFilter = (document.getElementById("filterGuestTable")?.value || "").trim();
 
-  const tbody = document.getElementById("tbodyGuests");
-  const groupCont = document.getElementById("guestsTableGroupsContainer");
-  const tableCont = document.getElementById("guestsTableContainer");
+  return masterList.filter(inv => {
+    if (!inv) return false;
 
-  const filtered = list.filter(inv => {
-    const nombre = String(inv.Nombre_Comp || inv.Nombre_Completo || "").toLowerCase();
-    const tel = String(inv.Telefono || "").toLowerCase();
-    const rol = String(inv.Rol_Cortejo || "").toLowerCase();
-    const rest = String(inv.Restricciones_ || inv.Restricciones_Alimentarias || "").toLowerCase();
-    const mesa = String(inv.Mesa_Asignada || "").toLowerCase();
-    const notas = String(inv.Notas || "").toLowerCase();
+    const nombre = String(inv.Nombre_Comp || inv.Nombre_Completo || "").trim();
+    const tel = String(inv.Telefono !== undefined && inv.Telefono !== null ? inv.Telefono : "").trim();
+    const rol = String(inv.Rol_Cortejo || "Familia Novio").trim();
+    const rest = String(inv.Restricciones_ || inv.Restricciones_Alimentarias || "").trim();
+    const mesa = String(inv.Mesa_Asignada || "").trim();
+    const cleanMesa = cleanMesaName(mesa);
+    const notas = String(inv.Notas || "").trim();
     const st = String(inv.Estado_Confirm || inv.Estado_Confirmacion || "Pendiente").trim();
+    const acompNum = parseInt(inv.Acompanantes !== undefined ? inv.Acompanantes : inv.Acompanantes_Adicionales, 10) || 0;
 
-    const matchQuery = !query ||
-      nombre.includes(query) ||
-      tel.includes(query) ||
-      rol.includes(query) ||
-      rest.includes(query) ||
-      mesa.includes(query) ||
-      notas.includes(query);
+    // 1. Filtro Global: Ocultar Declinados (excluye a todo 'Declinado' en todas las vistas)
+    if (window.ocultarDeclinados && st.toLowerCase() === "declinado") {
+      return false;
+    }
 
-    const matchStatus = !stFilter || st === stFilter;
-    const matchRole = !roleFilter || String(inv.Rol_Cortejo || "").trim() === roleFilter;
-    const cleanInvTable = cleanMesaName(inv.Mesa_Asignada);
-    const matchTable = !tableFilter || (tableFilter === "__none__" ? (!cleanInvTable) : cleanInvTable === cleanMesaName(tableFilter));
-    return matchQuery && matchStatus && matchRole && matchTable;
+    // 2. Buscador general de texto
+    if (query) {
+      const matchQuery =
+        nombre.toLowerCase().includes(query) ||
+        tel.toLowerCase().includes(query) ||
+        rol.toLowerCase().includes(query) ||
+        rest.toLowerCase().includes(query) ||
+        mesa.toLowerCase().includes(query) ||
+        cleanMesa.toLowerCase().includes(query) ||
+        notas.toLowerCase().includes(query) ||
+        st.toLowerCase().includes(query);
+      if (!matchQuery) return false;
+    }
+
+    // 3. Selectores rápidos superiores (retrocompatibilidad)
+    if (stFilter && st !== stFilter) return false;
+    if (roleFilter && rol !== roleFilter) return false;
+    if (tableFilter) {
+      if (tableFilter === "__none__") {
+        if (cleanMesa) return false;
+      } else if (cleanMesa !== cleanMesaName(tableFilter)) {
+        return false;
+      }
+    }
+
+    // 4. Filtros Múltiples de Columnas (Estilo Excel)
+    const colFilters = window.activeGuestColumnFilters || {};
+    for (const cKey in colFilters) {
+      const selectedVals = colFilters[cKey];
+      if (!Array.isArray(selectedVals) || selectedVals.length === 0) continue;
+
+      let rawVal = "";
+      if (cKey === "nombre") rawVal = nombre;
+      else if (cKey === "contacto") rawVal = tel;
+      else if (cKey === "rol") rawVal = rol;
+      else if (cKey === "estado") rawVal = st;
+      else if (cKey === "acomp") rawVal = String(acompNum);
+      else if (cKey === "restricciones") rawVal = rest;
+      else if (cKey === "mesa") rawVal = cleanMesa;
+      else if (cKey === "notas") rawVal = notas;
+
+      const normVal = (rawVal === "" || rawVal === null || rawVal === undefined) ? "__EMPTY__" : rawVal;
+
+      // Lógica OR dentro de la columna: el valor del registro debe estar dentro de las opciones marcadas
+      if (!selectedVals.includes(normVal)) {
+        return false;
+      }
+    }
+
+    return true;
   });
+}
+window.obtenerInvitadosFiltrados = obtenerInvitadosFiltrados;
+
+// Alternar Filtro Global: Ocultar Declinados
+function toggleOcultarDeclinados() {
+  window.ocultarDeclinados = !window.ocultarDeclinados;
+
+  // Si se activa "Ocultar Declinados", desmarcamos "Declinado" en el filtro de columna 'estado' si existía
+  if (window.ocultarDeclinados && window.activeGuestColumnFilters?.estado) {
+    window.activeGuestColumnFilters.estado = window.activeGuestColumnFilters.estado.filter(v => v.toLowerCase() !== "declinado");
+    if (window.activeGuestColumnFilters.estado.length === 0) {
+      delete window.activeGuestColumnFilters.estado;
+    }
+  }
+
+  renderGuestsTab();
+  showToast(window.ocultarDeclinados ? "Declinados ocultos de la visualización." : "Mostrando todos los invitados.", "info", 1100);
+}
+window.toggleOcultarDeclinados = toggleOcultarDeclinados;
+
+// Limpiar todos los filtros (Global, Selectores y Columnas)
+function clearAllGuestFilters() {
+  window.ocultarDeclinados = false;
+  window.activeGuestColumnFilters = {};
+
+  const searchInput = document.getElementById("searchGuests");
+  if (searchInput) searchInput.value = "";
+
+  const stSelect = document.getElementById("filterGuestStatus");
+  if (stSelect) stSelect.value = "";
+
+  const roleSelect = document.getElementById("filterGuestRole");
+  if (roleSelect) roleSelect.value = "";
+
+  const tableSelect = document.getElementById("filterGuestTable");
+  if (tableSelect) tableSelect.value = "";
+
+  renderGuestsTab();
+  showToast("Todos los filtros han sido restablecidos.", "info", 1000);
+}
+window.clearAllGuestFilters = clearAllGuestFilters;
+
+// Abrir Menú de Filtro Múltiple de Columna
+function openGuestColumnFilter(colKey, triggerEl) {
+  currentFilteringColKey = colKey;
+  currentFilterSearchTerm = "";
+
+  const portal = document.getElementById("guestColumnFilterPortal");
+  const panel = document.getElementById("guestFilterPanel");
+  const titleEl = document.getElementById("guestFilterColTitle");
+  const searchInput = document.getElementById("guestFilterSearchInput");
+  if (!portal || !panel) return;
+
+  const meta = GUEST_COLUMN_METADATA[colKey] || { title: colKey, getVal: () => "" };
+  if (titleEl) titleEl.textContent = `Filtrar por ${meta.title}`;
+  if (searchInput) searchInput.value = "";
+
+  renderGuestFilterOptionsList();
+
+  portal.style.display = "flex";
+
+  // Posicionamiento adaptativo en Desktop
+  if (window.innerWidth > 768 && triggerEl) {
+    const rect = triggerEl.getBoundingClientRect();
+    const panelW = 290;
+    const panelH = 430;
+
+    let left = rect.left;
+    if (left + panelW > window.innerWidth - 10) {
+      left = Math.max(10, window.innerWidth - panelW - 14);
+    }
+    if (left < 10) left = 10;
+
+    let top = rect.bottom + 4;
+    if (top + panelH > window.innerHeight - 10) {
+      top = Math.max(10, rect.top - panelH - 4);
+    }
+
+    panel.style.top = `${top}px`;
+    panel.style.left = `${left}px`;
+    panel.style.position = "fixed";
+  } else {
+    panel.style.top = "";
+    panel.style.left = "";
+    panel.style.position = "";
+  }
+
+  setTimeout(() => {
+    searchInput?.focus();
+  }, 100);
+}
+window.openGuestColumnFilter = openGuestColumnFilter;
+
+function closeGuestColumnFilter() {
+  const portal = document.getElementById("guestColumnFilterPortal");
+  if (portal) portal.style.display = "none";
+  currentFilteringColKey = null;
+  currentFilterSearchTerm = "";
+}
+window.closeGuestColumnFilter = closeGuestColumnFilter;
+
+// Renderizar la lista de opciones (checkboxes) del filtro de columna
+function renderGuestFilterOptionsList() {
+  const container = document.getElementById("guestFilterOptionsList");
+  if (!container || !currentFilteringColKey) return;
+  container.innerHTML = "";
+
+  const meta = GUEST_COLUMN_METADATA[currentFilteringColKey];
+  if (!meta) return;
+
+  const masterList = (appData && Array.isArray(appData.invitados)) ? appData.invitados : [];
+
+  // 1. Extraer conteo de valores únicos en la columna
+  const countsMap = new Map();
+  masterList.forEach(inv => {
+    let val = meta.getVal(inv);
+    val = (val === "" || val === null || val === undefined) ? "__EMPTY__" : String(val).trim();
+    countsMap.set(val, (countsMap.get(val) || 0) + 1);
+  });
+
+  // 2. Ordenar valores únicos
+  let uniqueVals = Array.from(countsMap.keys());
+  if (currentFilteringColKey === "estado") {
+    const order = ["Confirmado", "Pendiente", "Declinado", "__EMPTY__"];
+    uniqueVals.sort((a, b) => {
+      const idxA = order.indexOf(a);
+      const idxB = order.indexOf(b);
+      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+      if (idxA !== -1) return -1;
+      if (idxB !== -1) return 1;
+      return a.localeCompare(b);
+    });
+  } else if (currentFilteringColKey === "acomp") {
+    uniqueVals.sort((a, b) => {
+      if (a === "__EMPTY__") return 1;
+      if (b === "__EMPTY__") return -1;
+      return (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0);
+    });
+  } else if (currentFilteringColKey === "mesa") {
+    uniqueVals.sort((a, b) => {
+      if (a === "Principal") return -1;
+      if (b === "Principal") return 1;
+      if (a === "__EMPTY__") return 1;
+      if (b === "__EMPTY__") return -1;
+      return a.localeCompare(b, undefined, { numeric: true });
+    });
+  } else {
+    uniqueVals.sort((a, b) => {
+      if (a === "__EMPTY__") return 1;
+      if (b === "__EMPTY__") return -1;
+      return a.localeCompare(b, "es", { sensitivity: "base" });
+    });
+  }
+
+  // 3. Determinar cuáles están actualmente seleccionadas
+  // Si nunca se ha filtrado esta columna, por defecto todas están marcadas (comportamiento estándar)
+  const isCurrentlyFiltered = Array.isArray(window.activeGuestColumnFilters?.[currentFilteringColKey]);
+  const activeSelectedSet = isCurrentlyFiltered ? new Set(window.activeGuestColumnFilters[currentFilteringColKey]) : null;
+
+  // 4. Filtrar por término de búsqueda interno
+  const term = (currentFilterSearchTerm || "").toLowerCase().trim();
+  const visibleVals = uniqueVals.filter(v => {
+    if (!term) return true;
+    const label = (v === "__EMPTY__" ? "(Vacío)" : v).toLowerCase();
+    return label.includes(term);
+  });
+
+  if (visibleVals.length === 0) {
+    container.innerHTML = `<div style="padding:20px; text-align:center; color:#8E8E93; font-size:13px;">No hay opciones que coincidan</div>`;
+    return;
+  }
+
+  visibleVals.forEach(val => {
+    const isChecked = activeSelectedSet ? activeSelectedSet.has(val) : true;
+    const count = countsMap.get(val) || 0;
+    const displayLabel = val === "__EMPTY__" ? "(Vacío)" : val;
+
+    const row = document.createElement("label");
+    row.className = "guest-filter-option-item";
+
+    const chk = document.createElement("input");
+    chk.type = "checkbox";
+    chk.className = "guest-filter-checkbox";
+    chk.value = val;
+    chk.checked = isChecked;
+
+    const lbl = document.createElement("span");
+    lbl.className = "guest-filter-label";
+    lbl.textContent = displayLabel;
+    if (val === "__EMPTY__") lbl.style.fontStyle = "italic";
+    if (val === "Confirmado") lbl.style.color = "#1B8738";
+    else if (val === "Declinado") lbl.style.color = "#D81B60";
+    else if (val === "Pendiente") lbl.style.color = "#B78103";
+
+    const cnt = document.createElement("span");
+    cnt.className = "guest-filter-count";
+    cnt.textContent = count;
+
+    row.appendChild(chk);
+    row.appendChild(lbl);
+    row.appendChild(cnt);
+    container.appendChild(row);
+  });
+}
+
+function onGuestFilterSearchInput(val) {
+  currentFilterSearchTerm = val;
+  renderGuestFilterOptionsList();
+}
+window.onGuestFilterSearchInput = onGuestFilterSearchInput;
+
+function selectAllGuestFilterOptions(check) {
+  const checkboxes = document.querySelectorAll("#guestFilterOptionsList .guest-filter-checkbox");
+  checkboxes.forEach(c => { c.checked = !!check; });
+}
+window.selectAllGuestFilterOptions = selectAllGuestFilterOptions;
+
+function applyCurrentColumnFilter() {
+  if (!currentFilteringColKey) return;
+
+  const meta = GUEST_COLUMN_METADATA[currentFilteringColKey];
+  const masterList = (appData && Array.isArray(appData.invitados)) ? appData.invitados : [];
+
+  // Obtener todos los valores únicos posibles para esta columna
+  const allUnique = new Set();
+  masterList.forEach(inv => {
+    let val = meta.getVal(inv);
+    val = (val === "" || val === null || val === undefined) ? "__EMPTY__" : String(val).trim();
+    allUnique.add(val);
+  });
+
+  const checkedCheckboxes = document.querySelectorAll("#guestFilterOptionsList .guest-filter-checkbox:checked");
+  const checkedVals = Array.from(checkedCheckboxes).map(c => c.value);
+
+  // Si todas las opciones están marcadas, equivale a NO filtrar esta columna
+  if (checkedVals.length === allUnique.size || (checkedVals.length === 0 && !currentFilterSearchTerm)) {
+    if (checkedVals.length === 0) {
+      window.activeGuestColumnFilters[currentFilteringColKey] = ["__NONE__"];
+    } else {
+      delete window.activeGuestColumnFilters[currentFilteringColKey];
+    }
+  } else {
+    window.activeGuestColumnFilters[currentFilteringColKey] = checkedVals;
+
+    // Regla de Interacción Inteligente:
+    // Si la columna filtrada es 'estado' y el usuario marcó explícitamente 'Declinado',
+    // desactivar automáticamente el botón global 'Ocultar Declinados'
+    if (currentFilteringColKey === "estado" && checkedVals.some(v => v.toLowerCase() === "declinado")) {
+      if (window.ocultarDeclinados) {
+        window.ocultarDeclinados = false;
+      }
+    }
+  }
+
+  closeGuestColumnFilter();
+  renderGuestsTab();
+}
+window.applyCurrentColumnFilter = applyCurrentColumnFilter;
+
+function resetCurrentColumnFilter() {
+  if (!currentFilteringColKey) return;
+  delete window.activeGuestColumnFilters[currentFilteringColKey];
+  closeGuestColumnFilter();
+  renderGuestsTab();
+  showToast("Filtro de columna restablecido.", "info", 1000);
+}
+window.resetCurrentColumnFilter = resetCurrentColumnFilter;
+
+function renderGuestsContent(list) {
+  // Poblar dropdown de mesas con la lista maestra completa
+  populateGuestTableFilterDropdown(list);
+
+  // Obtener subconjunto visual filtrado (función pura sobre el arreglo maestro)
+  const filtered = obtenerInvitadosFiltrados();
 
   // Ordenamiento interactivo de invitados
   const sortMode = document.getElementById("sortGuests")?.value || "nombre_asc";
@@ -2376,6 +2713,8 @@ function renderGuestsContent(list) {
     const stB = String(b.Estado_Confirm || b.Estado_Confirmacion || "Pendiente").trim();
     const mesaA = cleanMesaName(a.Mesa_Asignada) || "zzz";
     const mesaB = cleanMesaName(b.Mesa_Asignada) || "zzz";
+    const rolA = String(a.Rol_Cortejo || "Familia Novio").toLowerCase();
+    const rolB = String(b.Rol_Cortejo || "Familia Novio").toLowerCase();
 
     if (sortMode === "nombre_desc") return nomB.localeCompare(nomA);
     if (sortMode === "acomp_desc") return acompB - acompA || nomA.localeCompare(nomB);
@@ -2390,13 +2729,70 @@ function renderGuestsContent(list) {
       if (mesaB === "Principal") return -1;
       return mesaB.localeCompare(mesaA, undefined, { numeric: true }) || nomA.localeCompare(nomB);
     }
-    if (sortMode === "estado_confirm") {
+    if (sortMode === "estado_asc" || sortMode === "estado_confirm") {
       const priority = { "Confirmado": 1, "Pendiente": 2, "Declinado": 3 };
       const pA = priority[stA] || 4;
       const pB = priority[stB] || 4;
       return pA - pB || nomA.localeCompare(nomB);
     }
+    if (sortMode === "estado_desc") {
+      const priority = { "Declinado": 1, "Pendiente": 2, "Confirmado": 3 };
+      const pA = priority[stA] || 4;
+      const pB = priority[stB] || 4;
+      return pA - pB || nomA.localeCompare(nomB);
+    }
+    if (sortMode === "rol_asc") return rolA.localeCompare(rolB) || nomA.localeCompare(nomB);
     return nomA.localeCompare(nomB);
+  });
+
+  // 1. Actualizar Estado Visual del Botón Global "Ocultar Declinados"
+  const btnDeclinados = document.getElementById("btnToggleOcultarDeclinados");
+  const lblDeclinados = document.getElementById("lblOcultarDeclinados");
+  const declinadosCount = list.filter(g => String(g.Estado_Confirm || g.Estado_Confirmacion || "").trim().toLowerCase() === "declinado").length;
+  if (btnDeclinados) {
+    if (window.ocultarDeclinados) {
+      btnDeclinados.classList.add("active");
+      if (lblDeclinados) lblDeclinados.textContent = `Declinados ocultos (${declinadosCount})`;
+    } else {
+      btnDeclinados.classList.remove("active");
+      if (lblDeclinados) lblDeclinados.textContent = `Ocultar Declinados`;
+    }
+  }
+
+  // 2. Actualizar Franja de Resumen de Filtros Activos
+  const query = (document.getElementById("searchGuests")?.value || "").trim();
+  const stFilter = (document.getElementById("filterGuestStatus")?.value || "").trim();
+  const roleFilter = (document.getElementById("filterGuestRole")?.value || "").trim();
+  const tableFilter = (document.getElementById("filterGuestTable")?.value || "").trim();
+  const hasColFilters = Object.keys(window.activeGuestColumnFilters || {}).some(k => window.activeGuestColumnFilters[k]?.length > 0);
+  const isAnyFilterActive = window.ocultarDeclinados || query !== "" || stFilter !== "" || roleFilter !== "" || tableFilter !== "" || hasColFilters;
+
+  const filterBar = document.getElementById("guestsActiveFiltersBar");
+  const filterText = document.getElementById("guestsFilterSummaryText");
+  if (filterBar) {
+    if (isAnyFilterActive) {
+      filterBar.style.display = "flex";
+      if (filterText) {
+        filterText.textContent = `Mostrando ${filtered.length} de ${list.length} invitados`;
+      }
+    } else {
+      filterBar.style.display = "none";
+    }
+  }
+
+  // 3. Resaltar visualmente encabezados de columna con filtro activo
+  const allColKeys = ["nombre", "contacto", "rol", "estado", "acomp", "restricciones", "mesa", "notas"];
+  allColKeys.forEach(colKey => {
+    const thEl = document.getElementById(`th_guest_${colKey}`);
+    const funnelEl = document.getElementById(`funnel_${colKey}`);
+    const isColActive = Array.isArray(window.activeGuestColumnFilters?.[colKey]);
+    if (thEl) {
+      if (isColActive) thEl.classList.add("th-filtered");
+      else thEl.classList.remove("th-filtered");
+    }
+    if (funnelEl) {
+      funnelEl.textContent = isColActive ? "▼" : "▾";
+    }
   });
 
   // Si la vista agrupada por mesas está activa
@@ -5772,3 +6168,12 @@ window.executePdfRender = executePdfRender;
 window.restoreBudgetStateFromLocalStorage = restoreBudgetStateFromLocalStorage;
 window.toggleGuestSort = toggleGuestSort;
 window.toggleProductSort = toggleProductSort;
+window.obtenerInvitadosFiltrados = obtenerInvitadosFiltrados;
+window.toggleOcultarDeclinados = toggleOcultarDeclinados;
+window.clearAllGuestFilters = clearAllGuestFilters;
+window.openGuestColumnFilter = openGuestColumnFilter;
+window.closeGuestColumnFilter = closeGuestColumnFilter;
+window.onGuestFilterSearchInput = onGuestFilterSearchInput;
+window.selectAllGuestFilterOptions = selectAllGuestFilterOptions;
+window.applyCurrentColumnFilter = applyCurrentColumnFilter;
+window.resetCurrentColumnFilter = resetCurrentColumnFilter;

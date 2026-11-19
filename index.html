@@ -498,6 +498,11 @@
             <span>🪑</span> Agrupar por Mesas
           </button>
 
+          <!-- Botón Global Ocultar Declinados -->
+          <button class="btn btn-secondary btn-toggle-declinados" id="btnToggleOcultarDeclinados" onclick="toggleOcultarDeclinados()" title="Alternar visibilidad de invitados que declinaron">
+            <span>👁️‍🗨️</span> <span id="lblOcultarDeclinados">Ocultar Declinados</span>
+          </button>
+
           <button class="btn btn-secondary" onclick="fetchGuestsFromGAS(); showToast('Actualizando lista de invitados desde la nube...', 'info');" title="Recargar lista de invitados directamente desde Google Sheets">
             <span>🔄</span> Recargar Nube
           </button>
@@ -512,6 +517,17 @@
         </div>
       </div>
 
+      <!-- Barra Informativa de Filtros Activos con Botón Rápido de Limpieza -->
+      <div id="guestsActiveFiltersBar" class="active-filters-bar" style="display:none;">
+        <div class="active-filters-text">
+          <span>🔍</span>
+          <span id="guestsFilterSummaryText">Mostrando 0 de 0 invitados</span>
+        </div>
+        <button type="button" class="btn btn-secondary mini-btn btn-clear-filters" onclick="clearAllGuestFilters()">
+          ✕ Limpiar todos los filtros
+        </button>
+      </div>
+
       <!-- Tabla Regular de Invitados -->
       <div class="card" id="guestsTableContainer">
         <div style="overflow-x:auto;">
@@ -519,14 +535,67 @@
             <thead>
               <tr style="background:#F9F9FB; border-bottom:1px solid rgba(0,0,0,0.08); user-select:none;">
                 <th style="padding:10px 12px; text-align:center; width:50px;">Foto</th>
-                <th style="padding:10px 12px; text-align:left; min-width:160px; cursor:pointer;" onclick="toggleGuestSort('nombre')" title="Clic para ordenar por Nombre">Nombre Completo ⇅</th>
-                <th style="padding:10px 12px; text-align:left; min-width:140px;">Contacto / WhatsApp</th>
-                <th style="padding:10px 12px; text-align:left; min-width:130px; cursor:pointer;" onclick="toggleGuestSort('rol')" title="Clic para ordenar por Rol">Rol / Cortejo ⇅</th>
-                <th style="padding:10px 12px; text-align:center; min-width:120px; cursor:pointer;" onclick="toggleGuestSort('estado')" title="Clic para ordenar por Estado">Estado ⇅</th>
-                <th style="padding:10px 12px; text-align:center; width:75px; cursor:pointer;" onclick="toggleGuestSort('acomp')" title="Clic para ordenar por Acompañantes">Acomp. ⇅</th>
-                <th style="padding:10px 12px; text-align:left; min-width:130px;">Restricciones</th>
-                <th style="padding:10px 12px; text-align:center; min-width:110px; cursor:pointer;" onclick="toggleGuestSort('mesa')" title="Clic para ordenar por Mesa">Mesa ⇅</th>
-                <th style="padding:10px 12px; text-align:left; min-width:130px;">Notas</th>
+                <th class="guest-th" id="th_guest_nombre" data-col="nombre" style="padding:10px 12px; text-align:left; min-width:160px;">
+                  <div class="th-content-wrapper">
+                    <span class="th-title" onclick="openGuestColumnFilter('nombre', this)" title="Filtrar por Nombre Completo">
+                      Nombre Completo <span class="th-funnel-icon" id="funnel_nombre">▾</span>
+                    </span>
+                    <span class="th-sort-icon" onclick="toggleGuestSort('nombre'); event.stopPropagation();" title="Ordenar por Nombre">⇅</span>
+                  </div>
+                </th>
+                <th class="guest-th" id="th_guest_contacto" data-col="contacto" style="padding:10px 12px; text-align:left; min-width:140px;">
+                  <div class="th-content-wrapper">
+                    <span class="th-title" onclick="openGuestColumnFilter('contacto', this)" title="Filtrar por Contacto / WhatsApp">
+                      Contacto <span class="th-funnel-icon" id="funnel_contacto">▾</span>
+                    </span>
+                  </div>
+                </th>
+                <th class="guest-th" id="th_guest_rol" data-col="rol" style="padding:10px 12px; text-align:left; min-width:130px;">
+                  <div class="th-content-wrapper">
+                    <span class="th-title" onclick="openGuestColumnFilter('rol', this)" title="Filtrar por Rol / Cortejo">
+                      Rol / Cortejo <span class="th-funnel-icon" id="funnel_rol">▾</span>
+                    </span>
+                    <span class="th-sort-icon" onclick="toggleGuestSort('rol'); event.stopPropagation();" title="Ordenar por Rol">⇅</span>
+                  </div>
+                </th>
+                <th class="guest-th" id="th_guest_estado" data-col="estado" style="padding:10px 12px; text-align:center; min-width:120px;">
+                  <div class="th-content-wrapper" style="justify-content:center;">
+                    <span class="th-title" onclick="openGuestColumnFilter('estado', this)" title="Filtrar por Estado">
+                      Estado <span class="th-funnel-icon" id="funnel_estado">▾</span>
+                    </span>
+                    <span class="th-sort-icon" onclick="toggleGuestSort('estado'); event.stopPropagation();" title="Ordenar por Estado">⇅</span>
+                  </div>
+                </th>
+                <th class="guest-th" id="th_guest_acomp" data-col="acomp" style="padding:10px 12px; text-align:center; width:80px;">
+                  <div class="th-content-wrapper" style="justify-content:center;">
+                    <span class="th-title" onclick="openGuestColumnFilter('acomp', this)" title="Filtrar por Acompañantes">
+                      Acomp. <span class="th-funnel-icon" id="funnel_acomp">▾</span>
+                    </span>
+                    <span class="th-sort-icon" onclick="toggleGuestSort('acomp'); event.stopPropagation();" title="Ordenar por Acompañantes">⇅</span>
+                  </div>
+                </th>
+                <th class="guest-th" id="th_guest_restricciones" data-col="restricciones" style="padding:10px 12px; text-align:left; min-width:130px;">
+                  <div class="th-content-wrapper">
+                    <span class="th-title" onclick="openGuestColumnFilter('restricciones', this)" title="Filtrar por Restricciones">
+                      Restricciones <span class="th-funnel-icon" id="funnel_restricciones">▾</span>
+                    </span>
+                  </div>
+                </th>
+                <th class="guest-th" id="th_guest_mesa" data-col="mesa" style="padding:10px 12px; text-align:center; min-width:110px;">
+                  <div class="th-content-wrapper" style="justify-content:center;">
+                    <span class="th-title" onclick="openGuestColumnFilter('mesa', this)" title="Filtrar por Mesa">
+                      Mesa <span class="th-funnel-icon" id="funnel_mesa">▾</span>
+                    </span>
+                    <span class="th-sort-icon" onclick="toggleGuestSort('mesa'); event.stopPropagation();" title="Ordenar por Mesa">⇅</span>
+                  </div>
+                </th>
+                <th class="guest-th" id="th_guest_notas" data-col="notas" style="padding:10px 12px; text-align:left; min-width:130px;">
+                  <div class="th-content-wrapper">
+                    <span class="th-title" onclick="openGuestColumnFilter('notas', this)" title="Filtrar por Notas">
+                      Notas <span class="th-funnel-icon" id="funnel_notas">▾</span>
+                    </span>
+                  </div>
+                </th>
                 <th style="padding:10px 12px; text-align:right; min-width:120px;">Acciones</th>
               </tr>
             </thead>
@@ -1619,6 +1688,43 @@
         <button type="button" class="btn btn-secondary" onclick="closeModal('modalManual')">
           Cerrar Manual
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Portal para Menú de Filtro Múltiple de Columnas de Invitados (Fuera de la tabla para evitar cortes por overflow) -->
+  <div id="guestColumnFilterPortal" class="guest-filter-portal" style="display:none;">
+    <div class="guest-filter-backdrop" onclick="closeGuestColumnFilter()"></div>
+    <div class="guest-filter-panel" id="guestFilterPanel">
+      <div class="guest-filter-header">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span style="font-size:16px;">🔍</span>
+          <strong id="guestFilterColTitle" style="font-size:14px; color:#1D1D1F;">Filtrar Columna</strong>
+        </div>
+        <button type="button" class="guest-filter-close" onclick="closeGuestColumnFilter()" title="Cerrar">✕</button>
+      </div>
+
+      <!-- Buscador rápido interno -->
+      <div style="padding:10px 14px 6px;">
+        <input type="text" id="guestFilterSearchInput" class="guest-filter-search" placeholder="Buscar valores..." oninput="onGuestFilterSearchInput(this.value)" style="font-size:16px;" autocomplete="off" />
+      </div>
+
+      <!-- Acciones rápidas: Seleccionar todo / Limpiar -->
+      <div class="guest-filter-quick-actions">
+        <button type="button" onclick="selectAllGuestFilterOptions(true)">Seleccionar todo</button>
+        <span style="color:#CCC;">•</span>
+        <button type="button" onclick="selectAllGuestFilterOptions(false)">Limpiar</button>
+      </div>
+
+      <!-- Lista de Checkboxes con scroll -->
+      <div class="guest-filter-options-list" id="guestFilterOptionsList">
+        <!-- Opciones generadas dinámicamente -->
+      </div>
+
+      <!-- Botones de Confirmación -->
+      <div class="guest-filter-footer">
+        <button type="button" class="btn btn-secondary mini-btn" onclick="resetCurrentColumnFilter()">Restablecer columna</button>
+        <button type="button" class="btn btn-primary mini-btn" onclick="applyCurrentColumnFilter()" style="background:#D81B60; border-color:#D81B60; font-weight:700;">Aplicar</button>
       </div>
     </div>
   </div>
