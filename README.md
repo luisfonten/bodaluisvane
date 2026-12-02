@@ -50,6 +50,59 @@ El módulo de Invitados cuenta con una arquitectura de visualización desacoplad
 
 ---
 
+## 📋 MÓDULO DE LOGÍSTICA: GESTIÓN AVANZADA Y PARIDAD EN 3 CAPAS
+
+El módulo de **Logística** mantiene paridad bidireccional estricta entre **Frontend (`localStorage`)**, **Google Apps Script (`CODIGO_GOOGLE_SHEETS.txt`)** y **Google Sheets (`Base_Datos_Boda`)**, incorporando sanitización XSS en el DOM y protección anti-inyección de fórmulas (`=`, `+`, `-`, `@`) antes de escribir en la hoja.
+
+### 1. Ocultar Tareas Completadas y Deshacer Rápido
+- **Vista por defecto:** Al abrir Logística solo se muestran las tareas activas (`Estado !== "Completada"`).
+- **Interruptor rápido:** Botón **`Mostrar completadas (N)` / `Ocultar completadas (N)`** en la barra de controles. Al activar la vista de completadas, aparecen separadas en un bloque colapsable y visualmente atenuado (`✅ Completadas (N)`) al final de la pantalla.
+- **Transición y Deshacer:** Al marcar una tarea como completada, aplica una transición de tachado + desvanecimiento (~350 ms), muestra un aviso discreto durante 5 segundos con el botón **`Deshacer`** y sincroniza de inmediato con Google Sheets.
+- **KPIs y progreso real:** Tanto el Dashboard (**Avance Logístico**) como la cabecera de Logística (contadores + barra de progreso `completadas / total`) calculan siempre el total real sin verse alterados al ocultar completadas.
+
+### 2. Gestión de Fecha Límite y Colaborador (`Fecha_Limite` y `Responsable`)
+- **Colaborador (`Responsable`):** Campo editable en línea y en el modal con lista de sugerencias rápidas (`Luis`, `Vane`, `Ambos`, `Alma`, `William`, `Yulisa`, `Luis Soto`, `Proveedor`) que además permite escribir libremente cualquier otro nombre. Incluye filtro rápido por **Colaborador** (y opción *Sin colaborador*) en la barra superior.
+- **Fecha Límite (`Fecha_Limite`):** Selector nativo `<input type="date">` que almacena en formato estándar `YYYY-MM-DD` (como texto seguro en Sheets para evitar desfases de zona horaria) y muestra formato corto `DD/MM` en pantalla.
+- **Indicadores de urgencia (tareas activas):**
+  - 🔴 **Rojo (`Vencida` / `Hoy`):** Fecha pasada o igual a hoy.
+  - 🟠 **Ámbar (`Mañana`):** Fecha correspondiente al día siguiente.
+  - 📅 **Neutro:** Fechas futuras o `Sin fecha`.
+- **Diseño adaptable:** Tabla editable completa en escritorio (`> 768px`) y tarjetas táctiles con edición directa en móvil (`<= 768px`), compatibles con tema claro y oscuro.
+
+### 3. Ordenamiento Interactivo Inteligente
+- **Escritorio:** Encabezados clicables (`Tarea`, `Categoría`, `Colaborador`, `Fecha`, `Prioridad`, `Estado`) con indicadores `▲` / `▼`.
+- **Móvil:** Selector compacto **"Ordenar por..."** + botón de dirección (`▲/▼`).
+- **Reglas de ordenamiento:**
+  - **Fecha:** Orden cronológico real; las tareas **sin fecha** permanecen siempre al final (ascendente y descendente).
+  - **Prioridad:** Orden lógico (`Alta` → `Media` → `Baja`), no alfabético.
+  - **Colaborador:** Orden alfabético; las tareas sin colaborador quedan al final.
+  - **Tarea y Categoría:** Orden alfabético normalizado (ignorando mayúsculas y tildes).
+  - **Estado:** `Pendiente` / `En Progreso` primero, `Completada` al final.
+- **Persistencia de preferencias:** La columna ordenada, la dirección y el estado de `Ocultar completadas` se guardan en `localStorage` y se sincronizan en la pestaña `Configuracion` (`Logistica_Ocultar_Completadas`, `Logistica_Orden_Columna`, `Logistica_Orden_Direccion`).
+
+### 4. Mapeo Exacto de las 8 Columnas de `Logistica` en Google Sheets
+| Col | Cabecera Exacta | Descripción y Formato |
+|---|---|---|
+| 1 | `ID_Tarea` | Identificador único (`TAR-001`, `TAR-002`...) |
+| 2 | `Titulo_Tarea` | Nombre o descripción corta de la tarea |
+| 3 | `Categoria_Logistica` | Categoría del plan de boda |
+| 4 | `Responsable` | Colaborador asignado (sugerencias o texto libre; puede estar vacío) |
+| 5 | `Fecha_Limite` | Fecha límite en formato texto `YYYY-MM-DD` (o vacío `""`) |
+| 6 | `Prioridad` | `Alta`, `Media` o `Baja` |
+| 7 | `Estado` | `Pendiente`, `En Progreso` o `Completada` |
+| 8 | `Notas` | Detalles adicionales, direcciones o enlaces |
+
+> `setupDatabase()` verifica que la pestaña `Logistica` conserve estas 8 cabeceras exactas (agregando solo las que faltaran y preservando columnas opcionales existentes como `Ruta_Foto`), sin borrar ni sobrescribir nunca tareas registradas.
+
+### 5. Pasos para Actualizar Google Apps Script (Versión 4.7)
+1. Abre tu hoja de cálculo `Base_Datos_Boda` en Google Sheets → menú **Extensiones → Apps Script**.
+2. Selecciona todo el código actual (`Ctrl + A`), bórralo y pega el contenido íntegro de `BACKEND_NO_SUBIR/CODIGO_GOOGLE_SHEETS.txt`.
+3. Guarda el proyecto (`Ctrl + S`). Opcionalmente ejecuta la función `setupDatabase` una vez para verificar cabeceras y claves de configuración.
+4. Haz clic en **Implementar → Gestionar implementaciones** (o **Nueva implementación** → tipo **Aplicación web** → Ejecutar como **Yo** → Quién tiene acceso: **Cualquiera**) y publica la nueva versión.
+5. Si generaste una nueva implementación con URL distinta, actualiza el enlace `/exec` en la app dentro de **⚙️ Configurar Tasas y Meta**.
+
+---
+
 ## 📁 ESTRUCTURA DE DISTRIBUCIÓN
-- **`PUBLICAR_WEB_SEGURO/`**: Archivos estáticos listos para subir a GitHub Pages (`index.html`, `app.js`, `style.css`, `Manual_de_Uso_Boda.pdf`).
+- **`PUBLICAR_WEB_SEGURO/`**: Archivos estáticos listos para subir a GitHub Pages (`index.html`, `app.js`, `style.css`, `Manual_de_Uso_Boda.pdf`, `README.md`) — libre de scripts privados.
 - **`BACKEND_NO_SUBIR/`**: Script privado de Google Apps Script (`CODIGO_GOOGLE_SHEETS.txt`) y guía de configuración (`README_INSTRUCCIONES.md`).

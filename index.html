@@ -402,6 +402,19 @@
           <div class="kpi-val" id="kpi5Val">0%</div>
           <div class="kpi-desc" id="kpi5Sub">Rubros más pesados de la boda (Meta: &lt;65%)</div>
         </div>
+
+        <!-- KPI 6: Avance Logístico Real (intacto aunque se oculten completadas) -->
+        <div class="kpi-card">
+          <div class="kpi-header">
+            <span class="kpi-title">Avance Logístico</span>
+            <span class="kpi-icon" style="background:#E8F8EE; color:#1B8738;">📋</span>
+          </div>
+          <div class="kpi-val" id="kpi6Val" style="color:#1B8738;">0 / 0</div>
+          <div class="tasks-mini-progress-track" style="margin:6px 0 4px;">
+            <div class="tasks-mini-progress-fill" id="dashTasksProgressFill" style="width:0%;"></div>
+          </div>
+          <div class="kpi-desc" id="kpi6Sub">0% completado · 0 activas</div>
+        </div>
       </div>
 
       <!-- 3. Panel de Proyecciones y Sugerencias de Optimización Matemática -->
@@ -614,8 +627,20 @@
 
     <!-- PESTAÑA 3: LOGÍSTICA & TAREAS (ESTILO ASANA) -->
     <section id="tab-logistica" class="tab-content">
-      <!-- Mini KPIs de Logística -->
-      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:14px; margin-bottom:20px;">
+      <!-- Datalist global de sugerencias rápidas para Colaboradores (permite texto libre) -->
+      <datalist id="taskCollaboratorsList">
+        <option value="Luis"></option>
+        <option value="Vane"></option>
+        <option value="Ambos"></option>
+        <option value="Alma"></option>
+        <option value="William"></option>
+        <option value="Yulisa"></option>
+        <option value="Luis Soto"></option>
+        <option value="Proveedor"></option>
+      </datalist>
+
+      <!-- Mini KPIs de Logística (calculados siempre sobre el total real de tareas) -->
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:12px; margin-bottom:14px;">
         <div class="mini-kpi-card">
           <span class="mini-kpi-lbl">Total Tareas</span>
           <span class="mini-kpi-val" id="kpiTasksTotal">0</span>
@@ -638,29 +663,43 @@
         </div>
       </div>
 
-      <!-- Barra de Filtros y Acciones de Tareas -->
-      <div class="card" style="margin-bottom:20px;">
-        <div class="filters-bar" style="margin-bottom:0;">
-          <input type="text" id="searchTasks" class="search-input" placeholder="🔍 Buscar tarea por título, responsable, categoría..." />
+      <!-- Barra de Progreso Real de Logística -->
+      <div class="card tasks-progress-card" style="margin-bottom:16px; padding:12px 16px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:6px; flex-wrap:wrap;">
+          <span style="font-size:12.5px; font-weight:700; color:var(--text-main);">📈 Progreso General de Logística</span>
+          <span id="tasksProgressSummary" style="font-size:12.5px; font-weight:700; color:#1B8738;">0 / 0 completadas (0%)</span>
+        </div>
+        <div class="tasks-mini-progress-track">
+          <div class="tasks-mini-progress-fill" id="tasksProgressFill" style="width:0%;"></div>
+        </div>
+      </div>
+
+      <!-- Barra de Filtros, Ordenamiento Móvil e Interruptor de Completadas -->
+      <div class="card" style="margin-bottom:16px;">
+        <div class="filters-bar tasks-filters-bar" style="margin-bottom:0;">
+          <input type="text" id="searchTasks" class="search-input" placeholder="🔍 Buscar tarea por título, colaborador, categoría..." />
           
-          <select id="filterTaskStatus" class="filter-select">
+          <select id="filterTaskStatus" class="filter-select" aria-label="Filtrar por estado">
             <option value="">Todos los Estados</option>
             <option value="Pendiente">Pendientes</option>
             <option value="En Progreso">En Progreso</option>
             <option value="Completada">Completadas</option>
           </select>
 
-          <select id="filterTaskAssignee" class="filter-select">
-            <option value="">Todos los Responsables</option>
+          <select id="filterTaskAssignee" class="filter-select" aria-label="Filtrar por colaborador">
+            <option value="">Todos los Colaboradores</option>
+            <option value="__UNASSIGNED__">Sin colaborador</option>
             <option value="Luis">Luis</option>
             <option value="Vane">Vane</option>
-            <option value="Ambos">Ambos (Luis y Vane)</option>
-            <option value="Madrina / Padrino">Madrina / Padrino</option>
-            <option value="Wedding Planner">Wedding Planner</option>
-            <option value="Otros">Otros</option>
+            <option value="Ambos">Ambos</option>
+            <option value="Alma">Alma</option>
+            <option value="William">William</option>
+            <option value="Yulisa">Yulisa</option>
+            <option value="Luis Soto">Luis Soto</option>
+            <option value="Proveedor">Proveedor</option>
           </select>
 
-          <select id="filterTaskCategory" class="filter-select">
+          <select id="filterTaskCategory" class="filter-select" aria-label="Filtrar por categoría">
             <option value="">Todas las Categorías</option>
             <option value="Trámites Legales">Trámites Legales</option>
             <option value="Ceremonia">Ceremonia</option>
@@ -671,46 +710,138 @@
             <option value="General">General</option>
           </select>
 
-          <button class="btn btn-primary" onclick="openNewTaskModal()">
+          <!-- Interruptor Rápido: Ocultar / Mostrar Completadas (N) -->
+          <button type="button" id="btnToggleHideCompletedTasks" class="btn btn-secondary task-toggle-completed-btn" onclick="toggleHideCompletedTasks()" aria-pressed="true" title="Mostrar u ocultar tareas completadas">
+            <span id="lblToggleHideCompletedTasks">👁️ Mostrar completadas (0)</span>
+          </button>
+
+          <!-- Selector Compacto de Ordenamiento (visible y práctico especialmente en móvil) -->
+          <div class="task-mobile-sort-bar" aria-label="Ordenamiento de tareas">
+            <select id="mobileSortTaskCol" class="filter-select task-mobile-sort-select" onchange="onMobileTaskSortColChange(this.value)" title="Ordenar tareas por columna">
+              <option value="fecha">Ordenar: Fecha</option>
+              <option value="prioridad">Ordenar: Prioridad</option>
+              <option value="responsable">Ordenar: Colaborador</option>
+              <option value="titulo">Ordenar: Tarea</option>
+              <option value="categoria">Ordenar: Categoría</option>
+              <option value="estado">Ordenar: Estado</option>
+            </select>
+            <button type="button" id="btnTaskSortDir" class="btn btn-secondary task-sort-dir-btn" onclick="toggleTaskSortDirection()" title="Cambiar dirección de ordenamiento (Ascendente / Descendente)">
+              ▲
+            </button>
+          </div>
+
+          <button class="btn btn-primary" type="button" onclick="openNewTaskModal()">
             <span>➕</span> Nueva Tarea
           </button>
         </div>
       </div>
 
-      <!-- Lista / Tabla de Tareas Estilo Asana -->
+      <!-- Lista / Tabla de Tareas Activas (Escritorio: Tabla | Móvil: Tarjetas Táctiles) -->
       <div class="card">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px; padding:2px 0;">
-          <h3 style="font-size:16px; font-weight:700; margin:0; color:#1D1D1F;">Tareas y Planificación</h3>
-          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-            <button type="button" class="btn btn-secondary btn-sm" id="btnSortTasksAlpha" onclick="sortTasks('alpha')" title="Ordenar alfabéticamente por título de tarea" style="font-size:12px; padding:6px 12px; border-radius:8px;">
-              <span>🔤</span> Ordenar Alfabéticamente
-            </button>
-            <button type="button" class="btn btn-secondary btn-sm" id="btnSortTasksDate" onclick="sortTasks('date')" title="Ordenar cronológicamente por fecha límite" style="font-size:12px; padding:6px 12px; border-radius:8px;">
-              <span>📅</span> Ordenar por Fecha
-            </button>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <h3 style="font-size:16px; font-weight:700; margin:0; color:var(--text-main);">Tareas Activas</h3>
+            <span id="tasksActiveCountBadge" class="task-section-pill">0 activas</span>
           </div>
+          <span id="tasksSortStatusHint" style="font-size:12px; color:var(--text-secondary);">Ordenado por Fecha ▲</span>
         </div>
-        <div style="overflow-x:auto;">
+
+        <!-- Vista Escritorio: Tabla Interactiva con Encabezados Clicables -->
+        <div class="tasks-desktop-view" style="overflow-x:auto;">
           <table class="table" id="tableTasks" style="width:100%; border-collapse:collapse;">
             <thead>
-              <tr style="background:#F9F9FB; border-bottom:1px solid rgba(0,0,0,0.08);">
-                <th style="padding:10px 12px; text-align:center; width:45px;">Listo</th>
-                <th style="padding:10px 12px; text-align:center; width:50px;">Foto</th>
-                <th style="padding:10px 12px; text-align:left; min-width:180px;">Tarea & Descripción</th>
-                <th style="padding:10px 12px; text-align:left; min-width:130px;">Categoría</th>
-                <th style="padding:10px 12px; text-align:left; min-width:120px;">Responsable</th>
-                <th style="padding:10px 12px; text-align:left; min-width:130px;">Fecha Límite</th>
-                <th style="padding:10px 12px; text-align:center; min-width:100px;">Prioridad</th>
-                <th style="padding:10px 12px; text-align:center; min-width:110px;">Estado</th>
-                <th style="padding:10px 12px; text-align:left; min-width:130px;">Notas</th>
-                <th style="padding:10px 12px; text-align:right; min-width:120px;">Acciones</th>
+              <tr class="tasks-thead-row">
+                <th style="padding:10px 8px; text-align:center; width:44px;">Listo</th>
+                <th style="padding:10px 8px; text-align:center; width:46px;">Foto</th>
+                <th style="padding:8px 10px; text-align:left; min-width:190px;" id="thTask_titulo">
+                  <button type="button" class="task-sort-th-btn" onclick="toggleTaskColumnSort('titulo')">
+                    <span>Tarea</span>
+                    <span class="task-sort-arrow" id="taskSortArrow_titulo">⇅</span>
+                  </button>
+                </th>
+                <th style="padding:8px 10px; text-align:left; min-width:125px;" id="thTask_categoria">
+                  <button type="button" class="task-sort-th-btn" onclick="toggleTaskColumnSort('categoria')">
+                    <span>Categoría</span>
+                    <span class="task-sort-arrow" id="taskSortArrow_categoria">⇅</span>
+                  </button>
+                </th>
+                <th style="padding:8px 10px; text-align:left; min-width:130px;" id="thTask_responsable">
+                  <button type="button" class="task-sort-th-btn" onclick="toggleTaskColumnSort('responsable')">
+                    <span>Colaborador</span>
+                    <span class="task-sort-arrow" id="taskSortArrow_responsable">⇅</span>
+                  </button>
+                </th>
+                <th style="padding:8px 10px; text-align:left; min-width:155px;" id="thTask_fecha">
+                  <button type="button" class="task-sort-th-btn" onclick="toggleTaskColumnSort('fecha')">
+                    <span>Fecha</span>
+                    <span class="task-sort-arrow" id="taskSortArrow_fecha">▲</span>
+                  </button>
+                </th>
+                <th style="padding:8px 10px; text-align:center; min-width:98px;" id="thTask_prioridad">
+                  <button type="button" class="task-sort-th-btn task-sort-th-center" onclick="toggleTaskColumnSort('prioridad')">
+                    <span>Prioridad</span>
+                    <span class="task-sort-arrow" id="taskSortArrow_prioridad">⇅</span>
+                  </button>
+                </th>
+                <th style="padding:8px 10px; text-align:center; min-width:115px;" id="thTask_estado">
+                  <button type="button" class="task-sort-th-btn task-sort-th-center" onclick="toggleTaskColumnSort('estado')">
+                    <span>Estado</span>
+                    <span class="task-sort-arrow" id="taskSortArrow_estado">⇅</span>
+                  </button>
+                </th>
+                <th style="padding:10px 10px; text-align:left; min-width:130px;">Notas</th>
+                <th style="padding:10px 10px; text-align:right; min-width:110px;">Acciones</th>
               </tr>
             </thead>
             <tbody id="tbodyTasks">
-              <!-- Filas dinámicas -->
+              <!-- Filas dinámicas de tareas activas -->
             </tbody>
           </table>
         </div>
+
+        <!-- Vista Móvil: Tarjetas Táctiles con Fecha, Urgencia y Colaborador -->
+        <div class="tasks-mobile-view" id="tasksMobileCards">
+          <!-- Tarjetas dinámicas de tareas activas -->
+        </div>
+      </div>
+
+      <!-- Bloque Separado y Colapsable para Tareas Completadas (visible solo si el usuario activa "Mostrar completadas") -->
+      <div id="completedTasksSection" class="card completed-tasks-section" style="display:none; margin-top:16px;">
+        <details id="completedTasksAccordion" open>
+          <summary class="completed-tasks-summary">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span class="completed-tasks-chevron">▾</span>
+              <span style="font-weight:700; font-size:15px;">✅ Completadas (<span id="completedTasksSectionCount">0</span>)</span>
+            </div>
+            <span style="font-size:12px; color:var(--text-secondary);">Separadas de los pendientes activos</span>
+          </summary>
+
+          <div class="completed-tasks-body">
+            <!-- Tabla de completadas (Escritorio) -->
+            <div class="tasks-desktop-view" style="overflow-x:auto;">
+              <table class="table completed-tasks-table" style="width:100%; border-collapse:collapse;">
+                <thead>
+                  <tr class="tasks-thead-row">
+                    <th style="padding:8px; text-align:center; width:44px;">Listo</th>
+                    <th style="padding:8px; text-align:center; width:46px;">Foto</th>
+                    <th style="padding:8px 10px; text-align:left; min-width:190px;">Tarea</th>
+                    <th style="padding:8px 10px; text-align:left; min-width:125px;">Categoría</th>
+                    <th style="padding:8px 10px; text-align:left; min-width:130px;">Colaborador</th>
+                    <th style="padding:8px 10px; text-align:left; min-width:155px;">Fecha</th>
+                    <th style="padding:8px 10px; text-align:center; min-width:98px;">Prioridad</th>
+                    <th style="padding:8px 10px; text-align:center; min-width:115px;">Estado</th>
+                    <th style="padding:8px 10px; text-align:left; min-width:130px;">Notas</th>
+                    <th style="padding:8px 10px; text-align:right; min-width:110px;">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody id="tbodyTasksCompleted"></tbody>
+              </table>
+            </div>
+
+            <!-- Tarjetas de completadas (Móvil) -->
+            <div class="tasks-mobile-view" id="tasksMobileCardsCompleted"></div>
+          </div>
+        </details>
       </div>
     </section>
 
@@ -1358,15 +1489,8 @@
           </select>
         </div>
         <div class="form-group">
-          <label class="form-label">Responsable Asignado</label>
-          <select id="taskResponsable" class="form-select">
-            <option value="Ambos" selected>Ambos (Luis y Vane)</option>
-            <option value="Luis">Luis</option>
-            <option value="Vane">Vane</option>
-            <option value="Madrina / Padrino">Madrina / Padrino</option>
-            <option value="Wedding Planner">Wedding Planner</option>
-            <option value="Otros">Otros</option>
-          </select>
+          <label class="form-label" for="taskResponsable">Colaborador</label>
+          <input type="text" id="taskResponsable" list="taskCollaboratorsList" class="form-input" placeholder="Ej. Luis, Vane, Alma, William..." autocomplete="off" />
         </div>
       </div>
 

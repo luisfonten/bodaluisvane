@@ -209,6 +209,97 @@ function normalizeGuest(raw) {
   };
 }
 
+// Sanitización anti-inyección de fórmulas para celdas enviadas a Google Sheets
+function sanitizeForSheetText(val) {
+  if (val === null || val === undefined) return "";
+  const s = String(val);
+  const trimmed = s.trim();
+  if (!trimmed) return "";
+  const first = trimmed.charAt(0);
+  if (first === "=" || first === "+" || first === "-" || first === "@") {
+    return "'" + s;
+  }
+  return s;
+}
+
+// Escape seguro para atributos inline JS (prevención XSS)
+function escapeJsAttr(str) {
+  return String(str || "")
+    .replace(/\\/g, "\\\\")
+    .replace(/'/g, "\\'")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\r/g, "")
+    .replace(/\n/g, " ");
+}
+
+// Normalización estricta de fecha límite YYYY-MM-DD
+function normalizeTaskDateYMD(raw) {
+  if (!raw) return "";
+  let s = String(raw).trim();
+  if (!s) return "";
+  if (s.startsWith("'")) s = s.slice(1).trim();
+  const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const dmy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+  }
+  return "";
+}
+
+// Normalización defensiva de tareas de Logística (8 columnas canónicas + Ruta_Foto opcional)
+function normalizeTask(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const id = String(raw.ID_Tarea || raw.id || "").trim();
+  if (!id) return null;
+
+  const titulo = raw.Titulo_Tarea !== undefined && raw.Titulo_Tarea !== null ? String(raw.Titulo_Tarea).trim() : "";
+  const cat = raw.Categoria_Logistica !== undefined && raw.Categoria_Logistica !== null && String(raw.Categoria_Logistica).trim() !== ""
+    ? String(raw.Categoria_Logistica).trim()
+    : "General";
+  const resp = raw.Responsable !== undefined && raw.Responsable !== null ? String(raw.Responsable).trim() : "";
+  const fecha = normalizeTaskDateYMD(raw.Fecha_Limite);
+  const prio = raw.Prioridad !== undefined && raw.Prioridad !== null && String(raw.Prioridad).trim() !== ""
+    ? String(raw.Prioridad).trim()
+    : "Media";
+  const estado = raw.Estado !== undefined && raw.Estado !== null && String(raw.Estado).trim() !== ""
+    ? String(raw.Estado).trim()
+    : "Pendiente";
+  const notas = raw.Notas !== undefined && raw.Notas !== null ? String(raw.Notas).trim() : "";
+  const foto = raw.Ruta_Foto !== undefined && raw.Ruta_Foto !== null ? String(raw.Ruta_Foto).trim() : "";
+
+  return {
+    ID_Tarea: id,
+    Titulo_Tarea: titulo || "Tarea Sin Título",
+    Categoria_Logistica: cat,
+    Responsable: resp,
+    Fecha_Limite: fecha,
+    Prioridad: prio,
+    Estado: estado,
+    Notas: notas,
+    Ruta_Foto: foto
+  };
+}
+
+// Clona y sanea una tarea antes de enviarla a Google Apps Script (sin mutar la versión visual local)
+function sanitizeTaskForSheet(task) {
+  const norm = normalizeTask(task) || task || {};
+  return {
+    ID_Tarea: sanitizeForSheetText(norm.ID_Tarea || ""),
+    Titulo_Tarea: sanitizeForSheetText(norm.Titulo_Tarea || "Tarea Sin Título"),
+    Categoria_Logistica: sanitizeForSheetText(norm.Categoria_Logistica || "General"),
+    Responsable: sanitizeForSheetText(norm.Responsable || ""),
+    Fecha_Limite: normalizeTaskDateYMD(norm.Fecha_Limite),
+    Prioridad: sanitizeForSheetText(norm.Prioridad || "Media"),
+    Estado: sanitizeForSheetText(norm.Estado || "Pendiente"),
+    Notas: sanitizeForSheetText(norm.Notas || ""),
+    Ruta_Foto: norm.Ruta_Foto || "",
+    modulo: "Logistica"
+  };
+}
+
 // Consulta específica con action=getInvitados para el módulo de invitados
 async function fetchGuestsFromGAS(gasUrl) {
   if (!gasUrl) {
@@ -325,7 +416,9 @@ function startApp() {
     const cachedTar = localStorage.getItem("cached_tareas");
     if (cachedTar) {
       const parsed = JSON.parse(cachedTar);
-      if (Array.isArray(parsed) && parsed.length > 0) appData.tareas = parsed;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        appData.tareas = parsed.map(normalizeTask).filter(Boolean);
+      }
     }
     const cachedProv = localStorage.getItem("cached_proveedores");
     if (cachedProv) {
@@ -515,7 +608,13 @@ async function syncFromGASDirect() {
     const rawGuests = Array.isArray(d.invitados) ? d.invitados : (Array.isArray(d.Invitados) ? d.Invitados : (Array.isArray(json.invitados) ? json.invitados : []));
     appData.invitados = rawGuests.map(normalizeGuest).filter(Boolean);
 
-    appData.tareas = Array.isArray(d.tareas) ? d.tareas : (Array.isArray(d.Logistica) ? d.Logistica : (Array.isArray(d.logistica) ? d.logistica : []));
+    const rawTareas = Array.isArray(d.tareas) ? d.tareas : (Array.isArray(d.Logistica) ? d.Logistica : (Array.isArray(d.logistica) ? d.logistica : (Array.isArray(json.tareas) ? json.tareas : [])));
+    appData.tareas = rawTareas.map(normalizeTask).filter(Boolean);
+
+    // Hidratar preferencias de vista de Logística desde Configuracion si no había preferencia local explícita
+    if (typeof hydrateTaskViewPrefsFromConfig === "function") {
+      hydrateTaskViewPrefsFromConfig(appData.config);
+    }
 
     syncAppDataToLocalStorage();
 
@@ -1940,6 +2039,11 @@ function renderDashboard() {
     document.getElementById("kpi5Sub").textContent = "Distribución equilibrada (<65% del presupuesto total).";
   }
 
+  // KPI 6: Avance Logístico Real (independiente de filtros visuales)
+  if (typeof updateDashboardLogisticsKpi === "function") {
+    updateDashboardLogisticsKpi();
+  }
+
   // Render Sugerencias de Optimización
   renderSmartSuggestions(scenarioRows, guests, totalReal, techo, marginalGuestReal);
 }
@@ -3207,32 +3311,571 @@ async function syncGuestsCountToConfig() {
 }
 
 // ==========================================
-// PESTAÑA: LOGÍSTICA & TAREAS (ESTILO ASANA)
+// PESTAÑA: LOGÍSTICA & TAREAS (ESTILO ASANA PRO)
 // ==========================================
-let taskSortCriteria = null;
+const DEFAULT_TASK_COLLABORATORS = [
+  "Luis",
+  "Vane",
+  "Ambos",
+  "Alma",
+  "William",
+  "Yulisa",
+  "Luis Soto",
+  "Proveedor"
+];
 
-function sortTasks(criteria) {
-  taskSortCriteria = criteria;
-  const btnA = document.getElementById("btnSortTasksAlpha");
-  const btnD = document.getElementById("btnSortTasksDate");
-  if (btnA) btnA.classList.toggle("btn-sort-active", criteria === "alpha");
-  if (btnD) btnD.classList.toggle("btn-sort-active", criteria === "date");
+const TASK_VIEW_PREFS_KEY = "boda_logistica_view_prefs";
+const TASK_SORT_LABELS = {
+  titulo: "Tarea",
+  categoria: "Categoría",
+  responsable: "Colaborador",
+  fecha: "Fecha",
+  prioridad: "Prioridad",
+  estado: "Estado"
+};
+
+let taskViewPrefs = (function loadInitialTaskViewPrefs() {
+  const defaults = { hideCompleted: true, sortCol: "fecha", sortDir: "asc" };
+  try {
+    const raw = localStorage.getItem(TASK_VIEW_PREFS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        hideCompleted: typeof parsed.hideCompleted === "boolean" ? parsed.hideCompleted : true,
+        sortCol: TASK_SORT_LABELS[parsed.sortCol] ? parsed.sortCol : "fecha",
+        sortDir: parsed.sortDir === "desc" ? "desc" : "asc"
+      };
+    }
+  } catch (e) {}
+  return defaults;
+})();
+
+let taskPrefsCloudTimer = null;
+
+function saveTaskViewPrefs(syncToCloud = true) {
+  try {
+    localStorage.setItem(TASK_VIEW_PREFS_KEY, JSON.stringify(taskViewPrefs));
+  } catch (e) {}
+
+  if (!appData.config) appData.config = {};
+  appData.config.Logistica_Ocultar_Completadas = taskViewPrefs.hideCompleted ? "SI" : "NO";
+  appData.config.Logistica_Orden_Columna = taskViewPrefs.sortCol;
+  appData.config.Logistica_Orden_Direccion = taskViewPrefs.sortDir;
+  syncAppDataToLocalStorage();
+
+  if (syncToCloud) {
+    if (taskPrefsCloudTimer) clearTimeout(taskPrefsCloudTimer);
+    taskPrefsCloudTimer = setTimeout(() => {
+      postDirectToGAS("save_config", "config", {
+        Logistica_Ocultar_Completadas: appData.config.Logistica_Ocultar_Completadas,
+        Logistica_Orden_Columna: appData.config.Logistica_Orden_Columna,
+        Logistica_Orden_Direccion: appData.config.Logistica_Orden_Direccion
+      }).catch(() => {});
+    }, 900);
+  }
+}
+
+function hydrateTaskViewPrefsFromConfig(cfg) {
+  if (!cfg || typeof cfg !== "object") return;
+  let hasLocal = false;
+  try {
+    hasLocal = !!localStorage.getItem(TASK_VIEW_PREFS_KEY);
+  } catch (e) {}
+  if (hasLocal) return;
+
+  if (cfg.Logistica_Ocultar_Completadas !== undefined) {
+    taskViewPrefs.hideCompleted = String(cfg.Logistica_Ocultar_Completadas).trim().toUpperCase() !== "NO";
+  }
+  if (cfg.Logistica_Orden_Columna && TASK_SORT_LABELS[String(cfg.Logistica_Orden_Columna).trim()]) {
+    taskViewPrefs.sortCol = String(cfg.Logistica_Orden_Columna).trim();
+  }
+  if (cfg.Logistica_Orden_Direccion === "desc" || cfg.Logistica_Orden_Direccion === "asc") {
+    taskViewPrefs.sortDir = cfg.Logistica_Orden_Direccion;
+  }
+}
+
+function normalizeSortText(val) {
+  return String(val || "")
+    .trim()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
+function formatTaskDateShortDM(ymd) {
+  const clean = normalizeTaskDateYMD(ymd);
+  if (!clean) return "";
+  const parts = clean.split("-");
+  if (parts.length !== 3) return "";
+  return `${parts[2]}/${parts[1]}`;
+}
+
+function getTaskDateUrgency(ymd, isCompleted) {
+  const clean = normalizeTaskDateYMD(ymd);
+  if (!clean) {
+    return {
+      status: "none",
+      badgeClass: "task-urgency-badge badge-urgency-none",
+      label: "Sin fecha",
+      shortDate: "",
+      fullDate: "Sin fecha asignada"
+    };
+  }
+  const parts = clean.split("-").map(Number);
+  const shortDate = `${String(parts[2]).padStart(2, "0")}/${String(parts[1]).padStart(2, "0")}`;
+  const fullDate = `${shortDate}/${parts[0]}`;
+
+  if (isCompleted) {
+    return {
+      status: "done",
+      badgeClass: "task-urgency-badge badge-urgency-done",
+      label: `✓ ${shortDate}`,
+      shortDate,
+      fullDate
+    };
+  }
+
+  const now = new Date();
+  const todayLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const dueLocal = new Date(parts[0], parts[1] - 1, parts[2]);
+  const diffDays = Math.round((dueLocal.getTime() - todayLocal.getTime()) / 86400000);
+
+  if (diffDays < 0) {
+    return {
+      status: "overdue",
+      badgeClass: "task-urgency-badge badge-urgency-danger",
+      label: `🔴 Vencida · ${shortDate}`,
+      shortDate,
+      fullDate
+    };
+  }
+  if (diffDays === 0) {
+    return {
+      status: "today",
+      badgeClass: "task-urgency-badge badge-urgency-danger",
+      label: `🔴 Hoy · ${shortDate}`,
+      shortDate,
+      fullDate
+    };
+  }
+  if (diffDays === 1) {
+    return {
+      status: "tomorrow",
+      badgeClass: "task-urgency-badge badge-urgency-warning",
+      label: `🟠 Mañana · ${shortDate}`,
+      shortDate,
+      fullDate
+    };
+  }
+  return {
+    status: "upcoming",
+    badgeClass: "task-urgency-badge badge-urgency-neutral",
+    label: `📅 ${shortDate}`,
+    shortDate,
+    fullDate
+  };
+}
+
+function getTaskPriorityWeight(prio) {
+  const p = normalizeSortText(prio);
+  if (p === "alta" || p === "critica") return 1;
+  if (p === "media") return 2;
+  if (p === "baja") return 3;
+  return 99;
+}
+
+function getTaskStatusWeight(status) {
+  const s = normalizeSortText(status);
+  if (s === "pendiente") return 1;
+  if (s === "en progreso" || s === "en proceso") return 2;
+  if (s === "completada") return 3;
+  return 2;
+}
+
+function compareTasks(a, b, col, dir) {
+  const mult = dir === "desc" ? -1 : 1;
+
+  if (col === "fecha") {
+    const da = normalizeTaskDateYMD(a.Fecha_Limite);
+    const db = normalizeTaskDateYMD(b.Fecha_Limite);
+    // Regla estricta: tareas SIN fecha siempre van al final (en asc y en desc)
+    if (!da && !db) {
+      return getTaskPriorityWeight(a.Prioridad) - getTaskPriorityWeight(b.Prioridad)
+        || normalizeSortText(a.Titulo_Tarea).localeCompare(normalizeSortText(b.Titulo_Tarea));
+    }
+    if (!da) return 1;
+    if (!db) return -1;
+    const cmp = da.localeCompare(db) * mult;
+    if (cmp !== 0) return cmp;
+    return getTaskPriorityWeight(a.Prioridad) - getTaskPriorityWeight(b.Prioridad);
+  }
+
+  if (col === "prioridad") {
+    const pa = getTaskPriorityWeight(a.Prioridad);
+    const pb = getTaskPriorityWeight(b.Prioridad);
+    if (pa === 99 && pb !== 99) return 1;
+    if (pb === 99 && pa !== 99) return -1;
+    const cmp = (pa - pb) * mult;
+    if (cmp !== 0) return cmp;
+    // Desempate cronológico (sin fecha al final)
+    const da = normalizeTaskDateYMD(a.Fecha_Limite);
+    const db = normalizeTaskDateYMD(b.Fecha_Limite);
+    if (da && db) return da.localeCompare(db);
+    if (da) return -1;
+    if (db) return 1;
+    return normalizeSortText(a.Titulo_Tarea).localeCompare(normalizeSortText(b.Titulo_Tarea));
+  }
+
+  if (col === "responsable") {
+    const ra = normalizeSortText(a.Responsable);
+    const rb = normalizeSortText(b.Responsable);
+    // Regla estricta: tareas SIN colaborador siempre van al final (en asc y en desc)
+    if (!ra && !rb) return normalizeSortText(a.Titulo_Tarea).localeCompare(normalizeSortText(b.Titulo_Tarea));
+    if (!ra) return 1;
+    if (!rb) return -1;
+    const cmp = ra.localeCompare(rb) * mult;
+    if (cmp !== 0) return cmp;
+    return normalizeSortText(a.Titulo_Tarea).localeCompare(normalizeSortText(b.Titulo_Tarea));
+  }
+
+  if (col === "categoria") {
+    const ca = normalizeSortText(a.Categoria_Logistica);
+    const cb = normalizeSortText(b.Categoria_Logistica);
+    const cmp = ca.localeCompare(cb) * mult;
+    if (cmp !== 0) return cmp;
+    return normalizeSortText(a.Titulo_Tarea).localeCompare(normalizeSortText(b.Titulo_Tarea));
+  }
+
+  if (col === "estado") {
+    const sa = getTaskStatusWeight(a.Estado);
+    const sb = getTaskStatusWeight(b.Estado);
+    const cmp = (sa - sb) * mult;
+    if (cmp !== 0) return cmp;
+    return normalizeSortText(a.Titulo_Tarea).localeCompare(normalizeSortText(b.Titulo_Tarea));
+  }
+
+  // Default: titulo (alfabético normalizado sin tildes ni mayúsculas)
+  const ta = normalizeSortText(a.Titulo_Tarea);
+  const tb = normalizeSortText(b.Titulo_Tarea);
+  return ta.localeCompare(tb) * mult;
+}
+
+function toggleTaskColumnSort(col) {
+  if (!TASK_SORT_LABELS[col]) return;
+  if (taskViewPrefs.sortCol === col) {
+    taskViewPrefs.sortDir = taskViewPrefs.sortDir === "asc" ? "desc" : "asc";
+  } else {
+    taskViewPrefs.sortCol = col;
+    taskViewPrefs.sortDir = "asc";
+  }
+  saveTaskViewPrefs(true);
   renderTasksTab();
+}
+window.toggleTaskColumnSort = toggleTaskColumnSort;
+
+function onMobileTaskSortColChange(col) {
+  if (!TASK_SORT_LABELS[col]) return;
+  taskViewPrefs.sortCol = col;
+  saveTaskViewPrefs(true);
+  renderTasksTab();
+}
+window.onMobileTaskSortColChange = onMobileTaskSortColChange;
+
+function toggleTaskSortDirection() {
+  taskViewPrefs.sortDir = taskViewPrefs.sortDir === "asc" ? "desc" : "asc";
+  saveTaskViewPrefs(true);
+  renderTasksTab();
+}
+window.toggleTaskSortDirection = toggleTaskSortDirection;
+
+function toggleHideCompletedTasks() {
+  taskViewPrefs.hideCompleted = !taskViewPrefs.hideCompleted;
+  // Si el usuario activa "Ocultar completadas" mientras estaba filtrando por "Completada", limpiar el select de estado
+  const stSel = document.getElementById("filterTaskStatus");
+  if (taskViewPrefs.hideCompleted && stSel && stSel.value === "Completada") {
+    stSel.value = "";
+  }
+  saveTaskViewPrefs(true);
+  renderTasksTab();
+}
+window.toggleHideCompletedTasks = toggleHideCompletedTasks;
+
+// Compatibilidad retroactiva para sortTasks('alpha' | 'date')
+function sortTasks(criteria) {
+  if (criteria === "alpha") toggleTaskColumnSort("titulo");
+  else if (criteria === "date") toggleTaskColumnSort("fecha");
+  else toggleTaskColumnSort(criteria);
+}
+
+function getAllTaskCollaborators(list) {
+  const seen = new Map();
+  DEFAULT_TASK_COLLABORATORS.forEach(c => seen.set(normalizeSortText(c), c));
+  (list || []).forEach(t => {
+    const r = String(t.Responsable || "").trim();
+    if (r) {
+      const k = normalizeSortText(r);
+      if (!seen.has(k)) seen.set(k, r);
+    }
+  });
+  return Array.from(seen.values());
+}
+
+function refreshTaskCollaboratorsUI(list) {
+  const collabs = getAllTaskCollaborators(list);
+
+  // 1. Actualizar datalist global
+  const dl = document.getElementById("taskCollaboratorsList");
+  if (dl) {
+    dl.innerHTML = collabs.map(c => `<option value="${escapeHtml(c)}"></option>`).join("");
+  }
+
+  // 2. Actualizar filtro superior de Colaboradores preservando selección actual
+  const sel = document.getElementById("filterTaskAssignee");
+  if (sel) {
+    const prev = sel.value;
+    let html = `<option value="">Todos los Colaboradores</option>`;
+    html += `<option value="__UNASSIGNED__">Sin colaborador</option>`;
+    collabs.forEach(c => {
+      html += `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`;
+    });
+    sel.innerHTML = html;
+    if (prev && (prev === "__UNASSIGNED__" || collabs.some(c => c === prev))) {
+      sel.value = prev;
+    }
+  }
+}
+
+function updateDashboardLogisticsKpi() {
+  const list = (appData.tareas || []).filter(Boolean);
+  const total = list.length;
+  let completed = 0;
+  list.forEach(t => {
+    if (String(t.Estado || "Pendiente").trim() === "Completada") completed++;
+  });
+  const active = total - completed;
+  const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+
+  const kpi6Val = document.getElementById("kpi6Val");
+  if (kpi6Val) kpi6Val.textContent = `${completed} / ${total}`;
+  const kpi6Sub = document.getElementById("kpi6Sub");
+  if (kpi6Sub) kpi6Sub.textContent = `${pct}% completado · ${active} activas`;
+  const dashFill = document.getElementById("dashTasksProgressFill");
+  if (dashFill) dashFill.style.width = `${pct}%`;
+}
+
+function updateTaskSortUI() {
+  const cols = ["titulo", "categoria", "responsable", "fecha", "prioridad", "estado"];
+  cols.forEach(c => {
+    const th = document.getElementById(`thTask_${c}`);
+    const arrow = document.getElementById(`taskSortArrow_${c}`);
+    const isActive = taskViewPrefs.sortCol === c;
+    if (th) th.classList.toggle("task-th-sort-active", isActive);
+    if (arrow) {
+      arrow.textContent = isActive ? (taskViewPrefs.sortDir === "asc" ? "▲" : "▼") : "⇅";
+    }
+  });
+
+  const mobSel = document.getElementById("mobileSortTaskCol");
+  if (mobSel) mobSel.value = taskViewPrefs.sortCol;
+  const dirBtn = document.getElementById("btnTaskSortDir");
+  if (dirBtn) {
+    dirBtn.textContent = taskViewPrefs.sortDir === "asc" ? "▲" : "▼";
+    dirBtn.title = taskViewPrefs.sortDir === "asc"
+      ? "Dirección ascendente (clic para descendente)"
+      : "Dirección descendente (clic para ascendente)";
+  }
+
+  const hint = document.getElementById("tasksSortStatusHint");
+  if (hint) {
+    const lbl = TASK_SORT_LABELS[taskViewPrefs.sortCol] || "Fecha";
+    hint.textContent = `Ordenado por ${lbl} ${taskViewPrefs.sortDir === "asc" ? "▲" : "▼"}`;
+  }
+}
+
+function buildTaskTableRow(t, catOptions, prioOptions, stTaskOptions) {
+  const isCompleted = String(t.Estado || "Pendiente").trim() === "Completada";
+  const safeId = escapeJsAttr(t.ID_Tarea);
+  const safeTitleAttr = escapeJsAttr(t.Titulo_Tarea || "");
+  const cleanDate = normalizeTaskDateYMD(t.Fecha_Limite);
+  const urgency = getTaskDateUrgency(cleanDate, isCompleted);
+  const currentCat = t.Categoria_Logistica || "General";
+  const currentResp = t.Responsable || "";
+  const currentPrio = t.Prioridad || "Media";
+  const currentTaskSt = t.Estado || "Pendiente";
+
+  const tr = document.createElement("tr");
+  tr.className = "task-item-row" + (isCompleted ? " completed" : "");
+  tr.setAttribute("data-task-id", t.ID_Tarea);
+
+  const taskPhotoUrl = getPhotoUrl(t.Ruta_Foto);
+  const taskThumbHtml = taskPhotoUrl ? `
+    <img src="${escapeHtml(taskPhotoUrl)}" alt="Foto Tarea" class="thumbnail-clickable" style="width:34px; height:34px; object-fit:cover; border-radius:8px; border:1px solid #E5E5EA; cursor:pointer;"
+         onclick="openFullDetailModal('task', '${safeId}')" title="Ver comprobante o foto"
+         onerror="this.style.display='none';" />
+  ` : `<span style="font-size:16px; opacity:0.45;">📋</span>`;
+
+  let catSelectHtml = `<select class="inline-table-select" style="font-size:11.5px; padding:4px 6px; min-width:105px;" onchange="updateTaskInline('${safeId}', 'Categoria_Logistica', this.value)">`;
+  catOptions.forEach(c => {
+    catSelectHtml += `<option value="${escapeHtml(c)}" ${c.toLowerCase() === currentCat.toLowerCase() ? "selected" : ""}>${escapeHtml(c)}</option>`;
+  });
+  if (!catOptions.some(c => c.toLowerCase() === currentCat.toLowerCase()) && currentCat) {
+    catSelectHtml += `<option value="${escapeHtml(currentCat)}" selected>${escapeHtml(currentCat)}</option>`;
+  }
+  catSelectHtml += `</select>`;
+
+  const prioClass = normalizeSortText(currentPrio) === "alta"
+    ? "task-prio-alta"
+    : (normalizeSortText(currentPrio) === "baja" ? "task-prio-baja" : "task-prio-media");
+
+  let prioSelectHtml = `<select class="inline-table-select ${prioClass}" style="font-size:11.5px; padding:4px 6px; min-width:78px; font-weight:700;" onchange="updateTaskInline('${safeId}', 'Prioridad', this.value)">`;
+  prioOptions.forEach(p => {
+    prioSelectHtml += `<option value="${escapeHtml(p)}" ${p === currentPrio ? "selected" : ""}>${escapeHtml(p)}</option>`;
+  });
+  prioSelectHtml += `</select>`;
+
+  let stTaskSelectHtml = `<select class="inline-table-select" style="font-size:11.5px; padding:4px 6px; min-width:98px; font-weight:700;" onchange="updateTaskInline('${safeId}', 'Estado', this.value)">`;
+  stTaskOptions.forEach(s => {
+    stTaskSelectHtml += `<option value="${escapeHtml(s)}" ${s === currentTaskSt ? "selected" : ""}>${escapeHtml(s)}</option>`;
+  });
+  stTaskSelectHtml += `</select>`;
+
+  tr.innerHTML = `
+    <td style="padding:8px 8px; text-align:center;">
+      <input type="checkbox" class="task-done-checkbox"
+             ${isCompleted ? "checked" : ""}
+             aria-label="Marcar tarea como completada"
+             onchange="toggleTaskStatus('${safeId}', this.checked)" />
+    </td>
+    <td style="padding:8px 8px; text-align:center;">${taskThumbHtml}</td>
+    <td style="padding:8px 10px;">
+      <input type="text" class="inline-table-input task-title-input" value="${escapeHtml(t.Titulo_Tarea || "")}"
+             onchange="updateTaskInline('${safeId}', 'Titulo_Tarea', this.value)" placeholder="Título de la tarea" />
+    </td>
+    <td style="padding:8px 10px;">${catSelectHtml}</td>
+    <td style="padding:8px 10px;">
+      <input type="text" list="taskCollaboratorsList" class="inline-table-input task-collab-input"
+             value="${escapeHtml(currentResp)}"
+             onchange="updateTaskInline('${safeId}', 'Responsable', this.value)"
+             placeholder="Sin asignar..." autocomplete="off" />
+    </td>
+    <td style="padding:8px 10px;">
+      <div class="task-date-cell">
+        <span class="${urgency.badgeClass}" title="${escapeHtml(urgency.fullDate)}">${escapeHtml(urgency.label)}</span>
+        <input type="date" class="inline-table-input task-date-inline-input" value="${escapeHtml(cleanDate)}"
+               aria-label="Fecha límite"
+               onchange="updateTaskInline('${safeId}', 'Fecha_Limite', this.value)" />
+      </div>
+    </td>
+    <td style="padding:8px 10px; text-align:center;">${prioSelectHtml}</td>
+    <td style="padding:8px 10px; text-align:center;">${stTaskSelectHtml}</td>
+    <td style="padding:8px 10px;">
+      <input type="text" class="inline-table-input task-notes-input" value="${escapeHtml(t.Notas || "")}"
+             onchange="updateTaskInline('${safeId}', 'Notas', this.value)" placeholder="Notas..." />
+    </td>
+    <td style="padding:8px 10px; text-align:right;">
+      <div style="display:flex; justify-content:flex-end; gap:4px;">
+        <button type="button" class="btn btn-secondary mini-btn-icon" style="padding:4px 6px; font-size:11px;" onclick="openFullDetailModal('task', '${safeId}')" title="Ver ficha completa">🔍</button>
+        <button type="button" class="btn btn-secondary mini-btn-icon" style="padding:4px 6px; font-size:11px;" onclick="editTask('${safeId}')" title="Editar">✏️</button>
+        <button type="button" class="btn btn-danger mini-btn-icon" style="padding:4px 6px; font-size:11px;" onclick="deleteTaskAction('${safeId}', '${safeTitleAttr}')" title="Borrar">🗑️</button>
+      </div>
+    </td>
+  `;
+  return tr;
+}
+
+function buildTaskMobileCard(t, prioOptions, stTaskOptions) {
+  const isCompleted = String(t.Estado || "Pendiente").trim() === "Completada";
+  const safeId = escapeJsAttr(t.ID_Tarea);
+  const safeTitleAttr = escapeJsAttr(t.Titulo_Tarea || "");
+  const cleanDate = normalizeTaskDateYMD(t.Fecha_Limite);
+  const urgency = getTaskDateUrgency(cleanDate, isCompleted);
+  const currentCat = t.Categoria_Logistica || "General";
+  const currentResp = t.Responsable || "";
+  const currentPrio = t.Prioridad || "Media";
+  const currentTaskSt = t.Estado || "Pendiente";
+
+  const prioClass = normalizeSortText(currentPrio) === "alta"
+    ? "task-prio-alta"
+    : (normalizeSortText(currentPrio) === "baja" ? "task-prio-baja" : "task-prio-media");
+
+  const card = document.createElement("div");
+  card.className = "task-mobile-card" + (isCompleted ? " completed" : "");
+  card.setAttribute("data-task-id", t.ID_Tarea);
+
+  let stSelectHtml = `<select class="inline-table-select task-mobile-select" onchange="updateTaskInline('${safeId}', 'Estado', this.value)" aria-label="Estado">`;
+  stTaskOptions.forEach(s => {
+    stSelectHtml += `<option value="${escapeHtml(s)}" ${s === currentTaskSt ? "selected" : ""}>${escapeHtml(s)}</option>`;
+  });
+  stSelectHtml += `</select>`;
+
+  let prioSelectHtml = `<select class="inline-table-select task-mobile-select ${prioClass}" onchange="updateTaskInline('${safeId}', 'Prioridad', this.value)" aria-label="Prioridad">`;
+  prioOptions.forEach(p => {
+    prioSelectHtml += `<option value="${escapeHtml(p)}" ${p === currentPrio ? "selected" : ""}>${escapeHtml(p)}</option>`;
+  });
+  prioSelectHtml += `</select>`;
+
+  card.innerHTML = `
+    <div class="task-mobile-card-top">
+      <label class="task-mobile-check-wrap">
+        <input type="checkbox" class="task-done-checkbox" ${isCompleted ? "checked" : ""}
+               onchange="toggleTaskStatus('${safeId}', this.checked)" />
+        <span class="task-mobile-title">${escapeHtml(t.Titulo_Tarea || "Tarea Sin Título")}</span>
+      </label>
+      <span class="${urgency.badgeClass}" title="${escapeHtml(urgency.fullDate)}">${escapeHtml(urgency.label)}</span>
+    </div>
+
+    <div class="task-mobile-meta-row">
+      <span class="task-mobile-cat-pill">🏷️ ${escapeHtml(currentCat)}</span>
+      <div class="task-mobile-inline-pills">
+        ${prioSelectHtml}
+        ${stSelectHtml}
+      </div>
+    </div>
+
+    <div class="task-mobile-edit-grid">
+      <div class="task-mobile-field">
+        <label class="task-mobile-field-lbl">👤 Colaborador</label>
+        <input type="text" list="taskCollaboratorsList" class="inline-table-input task-mobile-input"
+               value="${escapeHtml(currentResp)}"
+               onchange="updateTaskInline('${safeId}', 'Responsable', this.value)"
+               placeholder="Sin asignar..." autocomplete="off" />
+      </div>
+      <div class="task-mobile-field">
+        <label class="task-mobile-field-lbl">📅 Fecha límite</label>
+        <input type="date" class="inline-table-input task-mobile-input"
+               value="${escapeHtml(cleanDate)}"
+               onchange="updateTaskInline('${safeId}', 'Fecha_Limite', this.value)" />
+      </div>
+    </div>
+
+    ${t.Notas ? `<div class="task-mobile-notes">📝 ${escapeHtml(t.Notas)}</div>` : ""}
+
+    <div class="task-mobile-actions">
+      <button type="button" class="btn btn-secondary btn-sm" onclick="openFullDetailModal('task', '${safeId}')">🔍 Ver</button>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="editTask('${safeId}')">✏️ Editar</button>
+      <button type="button" class="btn btn-danger btn-sm" onclick="deleteTaskAction('${safeId}', '${safeTitleAttr}')">🗑️ Borrar</button>
+    </div>
+  `;
+  return card;
 }
 
 function renderTasksTab() {
-  const list = appData.tareas || [];
+  const list = (appData.tareas || []).map(normalizeTask).filter(Boolean);
+  appData.tareas = list;
 
+  // 1. KPIs SIEMPRE sobre el total real (aunque las completadas estén ocultas)
   let completedCount = 0;
   let inProgressCount = 0;
   let pendingCount = 0;
 
   list.forEach(t => {
-    const st = (t.Estado || "Pendiente").trim();
+    const st = String(t.Estado || "Pendiente").trim();
     if (st === "Completada") completedCount++;
-    else if (st === "En Progreso") inProgressCount++;
+    else if (st === "En Progreso" || st === "En Proceso") inProgressCount++;
     else pendingCount++;
   });
+
+  const pct = list.length > 0 ? Math.round((completedCount / list.length) * 100) : 0;
 
   const elTot = document.getElementById("kpiTasksTotal");
   if (elTot) elTot.textContent = list.length;
@@ -3243,155 +3886,200 @@ function renderTasksTab() {
   const elPend = document.getElementById("kpiTasksPending");
   if (elPend) elPend.textContent = pendingCount;
 
-  // Filter Table
-  const query = (document.getElementById("searchTasks")?.value || "").toLowerCase().trim();
+  const progSummary = document.getElementById("tasksProgressSummary");
+  if (progSummary) progSummary.textContent = `${completedCount} / ${list.length} completadas (${pct}%)`;
+  const progFill = document.getElementById("tasksProgressFill");
+  if (progFill) progFill.style.width = `${pct}%`;
+
+  updateDashboardLogisticsKpi();
+
+  // 2. Actualizar sugerencias de colaboradores y UI de ordenamiento
+  refreshTaskCollaboratorsUI(list);
+  updateTaskSortUI();
+
+  // 3. Filtros de barra superior
+  const query = normalizeSortText(document.getElementById("searchTasks")?.value || "");
   const stFilter = (document.getElementById("filterTaskStatus")?.value || "").trim();
   const assFilter = (document.getElementById("filterTaskAssignee")?.value || "").trim();
   const catFilter = (document.getElementById("filterTaskCategory")?.value || "").trim();
 
-  const tbody = document.getElementById("tbodyTasks");
-  if (!tbody) return;
-  tbody.innerHTML = "";
-
   const filtered = list.filter(t => {
     const matchQuery = !query ||
-      (t.Titulo_Tarea || "").toLowerCase().includes(query) ||
-      (t.Categoria_Logistica || "").toLowerCase().includes(query) ||
-      (t.Responsable || "").toLowerCase().includes(query) ||
-      (t.Notas || "").toLowerCase().includes(query);
-    const matchStatus = !stFilter || (t.Estado || "Pendiente") === stFilter;
-    const matchAssignee = !assFilter || (t.Responsable || "") === assFilter;
-    const matchCat = !catFilter || (t.Categoria_Logistica || "") === catFilter;
+      normalizeSortText(t.Titulo_Tarea).includes(query) ||
+      normalizeSortText(t.Categoria_Logistica).includes(query) ||
+      normalizeSortText(t.Responsable).includes(query) ||
+      normalizeSortText(t.Notas).includes(query);
+
+    const taskSt = String(t.Estado || "Pendiente").trim();
+    const matchStatus = !stFilter || taskSt === stFilter;
+
+    const respTrim = String(t.Responsable || "").trim();
+    const matchAssignee = !assFilter
+      ? true
+      : (assFilter === "__UNASSIGNED__"
+          ? respTrim === ""
+          : normalizeSortText(respTrim) === normalizeSortText(assFilter));
+
+    const matchCat = !catFilter || normalizeSortText(t.Categoria_Logistica) === normalizeSortText(catFilter);
     return matchQuery && matchStatus && matchAssignee && matchCat;
   });
 
-  // Ordenamiento interactivo
-  if (taskSortCriteria === "alpha") {
-    filtered.sort((a, b) => String(a.Titulo_Tarea || "").localeCompare(String(b.Titulo_Tarea || ""), undefined, { sensitivity: "base" }));
-  } else if (taskSortCriteria === "date") {
-    filtered.sort((a, b) => {
-      const da = a.Fecha_Limite ? new Date(a.Fecha_Limite).getTime() : 9999999999999;
-      const db = b.Fecha_Limite ? new Date(b.Fecha_Limite).getTime() : 9999999999999;
-      return da - db;
-    });
+  // 4. Separar tareas activas vs completadas (nunca se mezclan)
+  const activeTasks = filtered.filter(t => String(t.Estado || "Pendiente").trim() !== "Completada");
+  const completedTasks = filtered.filter(t => String(t.Estado || "Pendiente").trim() === "Completada");
+
+  // 5. Ordenar ambos grupos con reglas inteligentes
+  activeTasks.sort((a, b) => compareTasks(a, b, taskViewPrefs.sortCol, taskViewPrefs.sortDir));
+  completedTasks.sort((a, b) => compareTasks(a, b, taskViewPrefs.sortCol, taskViewPrefs.sortDir));
+
+  // 6. Actualizar botón interruptor "Ocultar completadas / Mostrar completadas (N)"
+  const showCompleted = !taskViewPrefs.hideCompleted || stFilter === "Completada";
+  const btnToggle = document.getElementById("btnToggleHideCompletedTasks");
+  const lblToggle = document.getElementById("lblToggleHideCompletedTasks");
+  if (btnToggle) {
+    btnToggle.setAttribute("aria-pressed", showCompleted ? "false" : "true");
+    btnToggle.classList.toggle("active", showCompleted);
+  }
+  if (lblToggle) {
+    lblToggle.textContent = showCompleted
+      ? `🙈 Ocultar completadas (${completedCount})`
+      : `👁️ Mostrar completadas (${completedCount})`;
   }
 
-  if (filtered.length === 0) {
-    tbody.innerHTML = `
-      <tr>
-        <td colspan="10" style="text-align:center; padding:36px; color:var(--text-secondary);">
-          ${list.length === 0 ? "No hay tareas registradas todavía. Haz clic en <strong>+ Nueva Tarea</strong> para comenzar el plan logístico." : "No se encontraron tareas con los filtros seleccionados."}
-        </td>
-      </tr>
-    `;
-    return;
+  const activeBadge = document.getElementById("tasksActiveCountBadge");
+  if (activeBadge) {
+    activeBadge.textContent = `${activeTasks.length} ${activeTasks.length === 1 ? "activa" : "activas"}`;
   }
 
   const catOptions = getAllCategories();
-  const respOptions = ["Vanessa", "Luis", "Ambos", "Coordinador", "Familiares", "Proveedor"];
   const prioOptions = ["Alta", "Media", "Baja"];
   const stTaskOptions = ["Pendiente", "En Progreso", "Completada"];
 
-  filtered.forEach(t => {
-    const isCompleted = (t.Estado || "Pendiente") === "Completada";
-    const tr = document.createElement("tr");
-    tr.className = "task-item-row" + (isCompleted ? " completed" : "");
-    tr.style.borderBottom = "1px solid rgba(0,0,0,0.06)";
-    tr.setAttribute("data-task-id", t.ID_Tarea);
+  // 7. Renderizar Tareas Activas (Escritorio + Móvil)
+  const tbody = document.getElementById("tbodyTasks");
+  const mobileCont = document.getElementById("tasksMobileCards");
 
-    const cleanDate = t.Fecha_Limite ? String(t.Fecha_Limite).trim().split("T")[0] : "";
-    const currentCat = t.Categoria_Logistica || "Logística";
-    const currentResp = t.Responsable || "Ambos";
-    const currentPrio = t.Prioridad || "Media";
-    const currentTaskSt = t.Estado || "Pendiente";
+  if (tbody) tbody.innerHTML = "";
+  if (mobileCont) mobileCont.innerHTML = "";
 
-    const taskPhotoUrl = getPhotoUrl(t.Ruta_Foto);
-    const taskThumbHtml = taskPhotoUrl ? `
-      <img src="${escapeHtml(taskPhotoUrl)}" alt="Foto Tarea" class="thumbnail-clickable" style="width:34px; height:34px; object-fit:cover; border-radius:8px; border:1px solid #E5E5EA; cursor:pointer;"
-           onclick="openFullDetailModal('task', '${t.ID_Tarea}')" title="Ver comprobante o foto"
-           onerror="this.style.display='none';" />
-    ` : `<span style="font-size:18px; color:#CCC;">📋</span>`;
-
-    let catSelectHtml = `<select class="inline-table-select" style="font-size:11.5px; padding:3px 6px; min-width:105px;" onchange="updateTaskInline('${t.ID_Tarea}', 'Categoria_Logistica', this.value)">`;
-    catOptions.forEach(c => {
-      catSelectHtml += `<option value="${escapeHtml(c)}" ${c.toLowerCase() === currentCat.toLowerCase() ? "selected" : ""}>${escapeHtml(c)}</option>`;
-    });
-    if (!catOptions.some(c => c.toLowerCase() === currentCat.toLowerCase()) && currentCat) {
-      catSelectHtml += `<option value="${escapeHtml(currentCat)}" selected>${escapeHtml(currentCat)}</option>`;
+  if (activeTasks.length === 0) {
+    let emptyMsg = "No hay tareas registradas todavía. Haz clic en <strong>+ Nueva Tarea</strong> para comenzar el plan logístico.";
+    if (list.length > 0 && stFilter === "Completada" && completedTasks.length > 0) {
+      emptyMsg = `Mostrando ${completedTasks.length} tarea(s) completada(s) en la sección inferior.`;
+    } else if (list.length > 0 && completedTasks.length > 0 && taskViewPrefs.hideCompleted) {
+      emptyMsg = `🎉 ¡Excelente! No tienes tareas activas pendientes con estos filtros. Hay <strong>${completedTasks.length}</strong> completada(s) oculta(s).`;
+    } else if (list.length > 0) {
+      emptyMsg = "No se encontraron tareas activas con los filtros seleccionados.";
     }
-    catSelectHtml += `</select>`;
 
-    let respSelectHtml = `<select class="inline-table-select" style="font-size:11.5px; padding:3px 6px; min-width:90px;" onchange="updateTaskInline('${t.ID_Tarea}', 'Responsable', this.value)">`;
-    respOptions.forEach(r => {
-      respSelectHtml += `<option value="${escapeHtml(r)}" ${r === currentResp ? "selected" : ""}>${escapeHtml(r)}</option>`;
-    });
-    if (!respOptions.includes(currentResp) && currentResp) {
-      respSelectHtml += `<option value="${escapeHtml(currentResp)}" selected>${escapeHtml(currentResp)}</option>`;
+    if (tbody) {
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="10" style="text-align:center; padding:32px 16px; color:var(--text-secondary);">
+            ${emptyMsg}
+          </td>
+        </tr>
+      `;
     }
-    respSelectHtml += `</select>`;
-
-    let prioSelectHtml = `<select class="inline-table-select" style="font-size:11.5px; padding:3px 6px; min-width:75px; font-weight:700;" onchange="updateTaskInline('${t.ID_Tarea}', 'Prioridad', this.value)">`;
-    prioOptions.forEach(p => {
-      prioSelectHtml += `<option value="${p}" ${p === currentPrio ? "selected" : ""}>${p}</option>`;
+    if (mobileCont) {
+      mobileCont.innerHTML = `
+        <div class="task-empty-mobile-box">${emptyMsg}</div>
+      `;
+    }
+  } else {
+    activeTasks.forEach(t => {
+      if (tbody) tbody.appendChild(buildTaskTableRow(t, catOptions, prioOptions, stTaskOptions));
+      if (mobileCont) mobileCont.appendChild(buildTaskMobileCard(t, prioOptions, stTaskOptions));
     });
-    prioSelectHtml += `</select>`;
+  }
 
-    let stTaskSelectHtml = `<select class="inline-table-select" style="font-size:11.5px; padding:3px 6px; min-width:95px; font-weight:700;" onchange="updateTaskInline('${t.ID_Tarea}', 'Estado', this.value)">`;
-    stTaskOptions.forEach(s => {
-      stTaskSelectHtml += `<option value="${s}" ${s === currentTaskSt ? "selected" : ""}>${s}</option>`;
-    });
-    stTaskSelectHtml += `</select>`;
+  // 8. Renderizar Bloque Separado y Atenuado de Completadas
+  const compSection = document.getElementById("completedTasksSection");
+  const compCountEl = document.getElementById("completedTasksSectionCount");
+  const tbodyComp = document.getElementById("tbodyTasksCompleted");
+  const mobileComp = document.getElementById("tasksMobileCardsCompleted");
 
-    tr.innerHTML = `
-      <td style="padding:8px 10px; text-align:center;">
-        <input type="checkbox" style="accent-color:var(--pink-primary); width:18px; height:18px; cursor:pointer;"
-               ${isCompleted ? "checked" : ""} onchange="toggleTaskStatus('${t.ID_Tarea}', this.checked)" />
-      </td>
-      <td style="padding:8px 10px; text-align:center;">${taskThumbHtml}</td>
-      <td style="padding:8px 10px;">
-        <input type="text" class="inline-table-input" value="${escapeHtml(t.Titulo_Tarea || '')}" style="font-weight:700; font-size:13px; color:#1D1D1F;"
-               onchange="updateTaskInline('${t.ID_Tarea}', 'Titulo_Tarea', this.value)" placeholder="Título de la tarea" />
-      </td>
-      <td style="padding:8px 10px;">${catSelectHtml}</td>
-      <td style="padding:8px 10px;">${respSelectHtml}</td>
-      <td style="padding:8px 10px;">
-        <input type="date" class="inline-table-input" value="${cleanDate}" style="font-size:11.5px; padding:3px 5px;"
-               onchange="updateTaskInline('${t.ID_Tarea}', 'Fecha_Limite', this.value)" />
-      </td>
-      <td style="padding:8px 10px; text-align:center;">${prioSelectHtml}</td>
-      <td style="padding:8px 10px; text-align:center;">${stTaskSelectHtml}</td>
-      <td style="padding:8px 10px;">
-        <input type="text" class="inline-table-input" value="${escapeHtml(t.Notas || '')}" style="font-size:11.5px; color:#555;"
-               onchange="updateTaskInline('${t.ID_Tarea}', 'Notas', this.value)" placeholder="Notas..." />
-      </td>
-      <td style="padding:8px 10px; text-align:right;">
-        <div style="display:flex; justify-content:flex-end; gap:4px;">
-          <button class="btn btn-secondary mini-btn-icon" style="padding:4px 6px; font-size:11px;" onclick="openFullDetailModal('task', '${t.ID_Tarea}')" title="Ver ficha completa">🔍</button>
-          <button class="btn btn-secondary mini-btn-icon" style="padding:4px 6px; font-size:11px;" onclick="editTask('${t.ID_Tarea}')" title="Editar">✏️</button>
-          <button class="btn btn-danger mini-btn-icon" style="padding:4px 6px; font-size:11px;" onclick="deleteTaskAction('${t.ID_Tarea}', '${escapeHtml(t.Titulo_Tarea || "")}')" title="Borrar">🗑️</button>
-        </div>
-      </td>
-    `;
-    tbody.appendChild(tr);
-  });
+  if (compCountEl) compCountEl.textContent = completedTasks.length;
+  if (tbodyComp) tbodyComp.innerHTML = "";
+  if (mobileComp) mobileComp.innerHTML = "";
+
+  if (compSection) {
+    if (showCompleted && completedTasks.length > 0) {
+      compSection.style.display = "block";
+      completedTasks.forEach(t => {
+        if (tbodyComp) tbodyComp.appendChild(buildTaskTableRow(t, catOptions, prioOptions, stTaskOptions));
+        if (mobileComp) mobileComp.appendChild(buildTaskMobileCard(t, prioOptions, stTaskOptions));
+      });
+    } else {
+      compSection.style.display = "none";
+    }
+  }
 }
 
-// Edición en línea para tareas de logística con sincronización directa
-async function updateTaskInline(taskId, field, value) {
-  if (!appData.tareas) return;
-  const task = appData.tareas.find(t => String(t.ID_Tarea || "").trim() === String(taskId || "").trim());
+// Transición visual suave (~350ms) al completar + Toast discreto de 5s con "Deshacer" + Sync inmediato
+function completeTaskWithTransition(taskId, prevStatus) {
+  const cleanId = String(taskId || "").trim();
+  const task = (appData.tareas || []).find(t => String(t.ID_Tarea || "").trim() === cleanId);
   if (!task) return;
 
-  task[field] = value;
+  const safePrev = prevStatus && prevStatus !== "Completada" ? prevStatus : "Pendiente";
+
+  // Aplicar animación de tachado + desvanecimiento a filas/tarjetas visibles
+  const els = document.querySelectorAll(`[data-task-id="${CSS.escape ? CSS.escape(cleanId) : cleanId}"]`);
+  els.forEach(el => el.classList.add("task-completing"));
+
+  setTimeout(() => {
+    task.Estado = "Completada";
+    syncAppDataToLocalStorage();
+    renderTasksTab();
+    postDirectToGAS("save_task", "task", sanitizeTaskForSheet(task));
+
+    showToast(`Tarea "${task.Titulo_Tarea || cleanId}" completada`, "success", {
+      duration: 5000,
+      actionLabel: "Deshacer",
+      onAction: () => {
+        const target = (appData.tareas || []).find(t => String(t.ID_Tarea || "").trim() === cleanId);
+        if (!target) return;
+        target.Estado = safePrev;
+        syncAppDataToLocalStorage();
+        renderTasksTab();
+        postDirectToGAS("save_task", "task", sanitizeTaskForSheet(target));
+        showToast("Tarea restaurada a activas.", "info", 2000);
+      }
+    });
+  }, 350);
+}
+
+// Edición en línea para tareas de logística con sincronización directa por ID único
+async function updateTaskInline(taskId, field, value) {
+  if (!appData.tareas) return;
+  const cleanId = String(taskId || "").trim();
+  const task = appData.tareas.find(t => String(t.ID_Tarea || "").trim() === cleanId);
+  if (!task) return;
+
+  let cleanVal = value;
+  if (field === "Fecha_Limite") {
+    cleanVal = normalizeTaskDateYMD(value);
+  } else if (typeof value === "string") {
+    cleanVal = value.trim();
+  }
+
+  // Si se cambia el estado a "Completada" desde el dropdown inline, usar transición + Deshacer
+  if (field === "Estado" && cleanVal === "Completada" && task.Estado !== "Completada") {
+    completeTaskWithTransition(cleanId, task.Estado || "Pendiente");
+    return;
+  }
+
+  task[field] = cleanVal;
   syncAppDataToLocalStorage();
 
-  // Si se actualizó el estado, refrescar vista y contadores
-  if (field === "Estado") {
+  // Refrescar vista si afecta ordenamiento, badges de urgencia, filtros o KPIs
+  if (["Estado", "Fecha_Limite", "Responsable", "Prioridad", "Categoria_Logistica"].includes(field)) {
     renderTasksTab();
   }
 
-  showToast("Dato de tarea guardado", "success", 1100);
-  await postDirectToGAS("save_task", "task", task);
+  showToast("Dato de tarea guardado", "success", 1200);
+  await postDirectToGAS("save_task", "task", sanitizeTaskForSheet(task));
 }
 window.updateTaskInline = updateTaskInline;
 
@@ -3412,14 +4100,15 @@ function openNewTaskModal() {
 }
 
 function editTask(id) {
-  const t = (appData.tareas || []).find(x => x.ID_Tarea === id);
+  const cleanId = String(id || "").trim();
+  const t = (appData.tareas || []).find(x => String(x.ID_Tarea || "").trim() === cleanId);
   if (!t) return;
-  document.getElementById("modalTaskTitle").textContent = "Editar Tarea (" + id + ")";
+  document.getElementById("modalTaskTitle").textContent = "Editar Tarea (" + cleanId + ")";
   document.getElementById("taskId").value = t.ID_Tarea;
   document.getElementById("taskTitulo").value = t.Titulo_Tarea || "";
   document.getElementById("taskCategoria").value = t.Categoria_Logistica || "General";
-  document.getElementById("taskResponsable").value = t.Responsable || "Ambos";
-  document.getElementById("taskFechaLimite").value = t.Fecha_Limite || "";
+  document.getElementById("taskResponsable").value = t.Responsable || "";
+  document.getElementById("taskFechaLimite").value = normalizeTaskDateYMD(t.Fecha_Limite);
   document.getElementById("taskPrioridad").value = t.Prioridad || "Media";
   document.getElementById("taskEstado").value = t.Estado || "Pendiente";
   document.getElementById("taskNotas").value = t.Notas || "";
@@ -3463,23 +4152,22 @@ function generateNextTaskId() {
 
 async function saveTaskAction() {
   try {
-    const targetId = document.getElementById("taskId").value || generateNextTaskId();
-    const task = {
+    const targetId = (document.getElementById("taskId").value || "").trim() || generateNextTaskId();
+    const task = normalizeTask({
       ID_Tarea: targetId,
       Titulo_Tarea: (document.getElementById("taskTitulo").value || "").trim() || "Tarea Sin Título",
       Categoria_Logistica: document.getElementById("taskCategoria").value || "General",
-      Responsable: document.getElementById("taskResponsable").value || "Ambos",
-      Fecha_Limite: document.getElementById("taskFechaLimite").value || "",
+      Responsable: (document.getElementById("taskResponsable").value || "").trim(),
+      Fecha_Limite: normalizeTaskDateYMD(document.getElementById("taskFechaLimite").value || ""),
       Prioridad: document.getElementById("taskPrioridad").value || "Media",
       Estado: document.getElementById("taskEstado").value || "Pendiente",
       Notas: (document.getElementById("taskNotas").value || "").trim(),
-      Ruta_Foto: document.getElementById("taskFotoRuta")?.value || "",
-      modulo: "Logistica"
-    };
+      Ruta_Foto: document.getElementById("taskFotoRuta")?.value || ""
+    });
 
     // Optimistic UI update in memory
     if (!appData.tareas) appData.tareas = [];
-    const idx = appData.tareas.findIndex(x => x.ID_Tarea === targetId);
+    const idx = appData.tareas.findIndex(x => String(x.ID_Tarea || "").trim() === targetId);
     if (idx !== -1) {
       appData.tareas[idx] = task;
     } else {
@@ -3492,8 +4180,8 @@ async function saveTaskAction() {
     renderTasksTab();
     showToast("¡Tarea guardada exitosamente!", "success");
 
-    // Persistir en la nube directamente a Google Sheets
-    postDirectToGAS("save_task", "task", task);
+    // Persistir en la nube directamente a Google Sheets con sanitización anti-fórmulas
+    postDirectToGAS("save_task", "task", sanitizeTaskForSheet(task));
   } catch (err) {
     console.error("[saveTaskAction] Error:", err);
     showToast("⚠️ Ocurrió un error al procesar la tarea: " + err.message, "error");
@@ -3503,37 +4191,43 @@ async function saveTaskAction() {
 }
 
 async function toggleTaskStatus(id, isCompleted) {
-  const task = (appData.tareas || []).find(x => x.ID_Tarea === id);
+  const cleanId = String(id || "").trim();
+  const task = (appData.tareas || []).find(x => String(x.ID_Tarea || "").trim() === cleanId);
   if (!task) return;
-  task.Estado = isCompleted ? "Completada" : "Pendiente";
 
-  try {
-    localStorage.setItem("cached_tareas", JSON.stringify(appData.tareas));
-  } catch (e) {}
+  if (isCompleted) {
+    const prevStatus = task.Estado && task.Estado !== "Completada" ? task.Estado : "Pendiente";
+    completeTaskWithTransition(cleanId, prevStatus);
+    return;
+  }
+
+  task.Estado = "Pendiente";
+  syncAppDataToLocalStorage();
   renderTasksTab();
-  showToast(isCompleted ? "¡Tarea marcada como completada! 🎉" : "Tarea reactivada como pendiente.", "success");
-
-  postDirectToGAS("save_task", "task", task);
+  showToast("Tarea reactivada como pendiente.", "info", 2200);
+  postDirectToGAS("save_task", "task", sanitizeTaskForSheet(task));
 }
+window.toggleTaskStatus = toggleTaskStatus;
 
 function deleteTaskAction(id, title) {
-  document.getElementById("confirmDeleteTitle").textContent = `¿Eliminar tarea "${title || id}"?`;
+  const cleanId = String(id || "").trim();
+  document.getElementById("confirmDeleteTitle").textContent = `¿Eliminar tarea "${title || cleanId}"?`;
   document.getElementById("confirmDeleteWarning").textContent = `Esta acción removerá esta tarea de la planificación logística en la nube y no se puede recuperar.`;
   pendingDeleteAction = async () => {
     // Optimistic removal from in-memory array
-    appData.tareas = (appData.tareas || []).filter(x => x.ID_Tarea !== id);
-    try {
-      localStorage.setItem("cached_tareas", JSON.stringify(appData.tareas));
-    } catch (e) {}
+    appData.tareas = (appData.tareas || []).filter(x => String(x.ID_Tarea || "").trim() !== cleanId);
+    syncAppDataToLocalStorage();
 
     closeModal("modalConfirmDelete");
     renderTasksTab();
     showToast("Tarea eliminada.", "success");
 
-    postDirectToGAS("delete_task", "ID_Tarea", id);
+    postDirectToGAS("delete_task", "ID_Tarea", cleanId);
   };
   openModal("modalConfirmDelete");
 }
+window.deleteTaskAction = deleteTaskAction;
+window.editTask = editTask;
 
 // PESTAÑA 4: DIRECTORIO DE PROVEEDORES & CATÁLOGO (ESTRUCTURA DE DOS NIVELES)
 function renderProviders() {
@@ -5057,12 +5751,14 @@ function openFullDetailModal(type, id) {
     title = t.Titulo_Tarea || "Tarea Logística";
     badge = "📋 Logística & Tareas";
 
-    const cleanDeadline = t.Fecha_Limite ? String(t.Fecha_Limite).trim().split("T")[0].split("-").reverse().join("/") : "Sin fecha";
+    const cleanDeadlineYmd = normalizeTaskDateYMD(t.Fecha_Limite);
+    const urgencyInfo = getTaskDateUrgency(cleanDeadlineYmd, String(t.Estado || "").trim() === "Completada");
+    const cleanDeadline = cleanDeadlineYmd ? `${urgencyInfo.fullDate} (${urgencyInfo.label})` : "Sin fecha";
 
     gridItems = [
       { label: "ID Tarea", val: t.ID_Tarea },
       { label: "Categoría", val: t.Categoria_Logistica || "General" },
-      { label: "Responsable", val: t.Responsable || "Ambos" },
+      { label: "Colaborador", val: t.Responsable || "Sin colaborador" },
       { label: "Fecha Límite", val: cleanDeadline },
       { label: "Prioridad", val: t.Prioridad || "Media" },
       { label: "Estado Actual", val: t.Estado || "Pendiente" }
@@ -6060,7 +6756,7 @@ function closeModal(id) {
   if (el) el.classList.remove("active");
 }
 
-function showToast(msg, type = "info") {
+function showToast(msg, type = "info", options = null) {
   const container = document.getElementById("toastContainer");
   if (!container) return;
 
@@ -6087,20 +6783,54 @@ function showToast(msg, type = "info") {
     console.warn("[Toast Warning]:", msg);
   }
 
+  let actionLabel = null;
+  let onAction = null;
+  if (typeof options === "number" && options > 0) {
+    duration = options;
+  } else if (options && typeof options === "object") {
+    if (typeof options.duration === "number" && options.duration > 0) duration = options.duration;
+    if (typeof options.actionLabel === "string" && typeof options.onAction === "function") {
+      actionLabel = options.actionLabel;
+      onAction = options.onAction;
+    }
+  }
+
   t.className = cls;
   t.innerHTML = `
     <span class="toast-icon">${icon}</span>
     <span class="toast-msg">${escapeHtml(msg)}</span>
+    ${actionLabel ? `<button type="button" class="toast-action-btn">${escapeHtml(actionLabel)}</button>` : ""}
     <button type="button" class="toast-close" title="Cerrar notificación" onclick="event.stopPropagation(); this.closest('.toast').remove();">&times;</button>
   `;
   container.appendChild(t);
 
-  let timer = setTimeout(() => {
+  const dismiss = () => {
     t.style.opacity = "0";
     setTimeout(() => {
       if (t.parentNode === container) container.removeChild(t);
-    }, 300);
-  }, duration);
+    }, 280);
+  };
+
+  let timer = setTimeout(dismiss, duration);
+
+  if (actionLabel && onAction) {
+    const actionBtn = t.querySelector(".toast-action-btn");
+    if (actionBtn) {
+      let triggered = false;
+      actionBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (triggered) return;
+        triggered = true;
+        clearTimeout(timer);
+        try {
+          onAction();
+        } catch (err) {
+          console.error("[Toast Action Error]:", err);
+        }
+        dismiss();
+      });
+    }
+  }
 
   t.addEventListener("click", () => {
     // Si el usuario hace clic en el toast, cancelamos la desaparición para que pueda leerlo con calma
@@ -6185,3 +6915,14 @@ window.onGuestFilterSearchInput = onGuestFilterSearchInput;
 window.selectAllGuestFilterOptions = selectAllGuestFilterOptions;
 window.applyCurrentColumnFilter = applyCurrentColumnFilter;
 window.resetCurrentColumnFilter = resetCurrentColumnFilter;
+window.toggleTaskColumnSort = toggleTaskColumnSort;
+window.onMobileTaskSortColChange = onMobileTaskSortColChange;
+window.toggleTaskSortDirection = toggleTaskSortDirection;
+window.toggleHideCompletedTasks = toggleHideCompletedTasks;
+window.toggleTaskStatus = toggleTaskStatus;
+window.editTask = editTask;
+window.deleteTaskAction = deleteTaskAction;
+window.compareTasks = compareTasks;
+window.getTaskDateUrgency = getTaskDateUrgency;
+window.sanitizeTaskForSheet = sanitizeTaskForSheet;
+window.normalizeTask = normalizeTask;
